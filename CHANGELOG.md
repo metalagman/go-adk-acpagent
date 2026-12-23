@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Move the module to `github.com/metalagman/go-adk-acpagent/v2`.
+- Preserve ACP message IDs and provider error metadata on agent thought chunks.
 - Allow callers to supply an exact ACP subprocess environment while preserving
   inherited environment behavior when the option is omitted.
 - Let explicit session config replace conflicting persisted values on resume.

@@ -12,7 +12,7 @@ ADK events. The final prompt result becomes one `TurnComplete` event.
 | `agent_message_chunk` | `Content.Role` is `model`; supported content blocks become one ADK part; `Partial` is true. |
 | `agent_thought_chunk` | `Content.Role` is `model`; the mapped part has `Thought` set; `Partial` is true. |
 
-Agent message chunks preserve ACP message IDs in
+Agent message and thought chunks preserve ACP message IDs in
 `event.CustomMetadata["acp_message_id"]` when the provider sends one.
 
 Provider errors carried in ACP message metadata are copied into:

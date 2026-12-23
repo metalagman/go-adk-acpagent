@@ -109,6 +109,34 @@ func TestMapACPAgentMessageChunkMetadataVariants(t *testing.T) {
 	}
 }
 
+func TestMapACPAgentThoughtChunkMetadataVariants(t *testing.T) {
+	t.Parallel()
+
+	metaID := "meta-thought"
+	ev, ok := mapACPAgentThoughtChunk(t.Context(), newLogger(nil, ""), "inv-thought-meta", &acp.SessionUpdateAgentThoughtChunk{
+		Content: acp.TextBlock("thinking"),
+		Meta:    map[string]any{"messageId": metaID},
+	})
+	if !ok {
+		t.Fatal("mapACPAgentThoughtChunk(meta message id) ok = false, want true")
+	}
+	if got := ev.CustomMetadata["acp_message_id"]; got != metaID {
+		t.Fatalf("meta acp_message_id = %#v, want %q", got, metaID)
+	}
+
+	directID := "direct-thought"
+	directEv, ok := mapACPAgentThoughtChunk(t.Context(), newLogger(nil, ""), "inv-thought-direct", &acp.SessionUpdateAgentThoughtChunk{
+		Content:   acp.TextBlock("thinking"),
+		MessageId: &directID,
+	})
+	if !ok {
+		t.Fatal("mapACPAgentThoughtChunk(direct message id) ok = false, want true")
+	}
+	if got := directEv.CustomMetadata["acp_message_id"]; got != directID {
+		t.Fatalf("direct acp_message_id = %#v, want %q", got, directID)
+	}
+}
+
 func TestMapACPContentBlockToPartMedia(t *testing.T) {
 	t.Parallel()
 

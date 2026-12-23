@@ -11,7 +11,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/go-cmp/cmp"
-	"github.com/normahq/go-adk-acpagent/v2/acperror"
+	"github.com/metalagman/go-adk-acpagent/v2/acperror"
 )
 
 func TestMapACPAgentMessageChunkCopiesProviderErrorMetadata(t *testing.T) {

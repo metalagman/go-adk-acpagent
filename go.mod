@@ -1,4 +1,4 @@
-module github.com/normahq/go-adk-acpagent/v2
+module github.com/metalagman/go-adk-acpagent/v2
 
 go 1.26.11
 

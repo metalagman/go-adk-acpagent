@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/normahq/go-adk-acpagent/v2/acperror"
+	"github.com/metalagman/go-adk-acpagent/v2/acperror"
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 )
@@ -209,18 +209,27 @@ func mapACPAgentMessageChunk(ctx context.Context, logger logger, invocationID st
 	ev := session.NewEvent(ctx, invocationID)
 	ev.Content = genai.NewContentFromParts([]*genai.Part{part}, genai.RoleModel)
 	ev.Partial = true
+	copyACPMessageMetadata(ev, chunk.Meta, chunk.MessageId)
+	copyACPProviderErrorMetadata(ev, chunk.Meta)
+	return ev, true
+}
 
-	if id, ok := chunk.Meta["messageId"]; ok {
-		ev.CustomMetadata = map[string]any{"acp_message_id": id}
+func copyACPMessageMetadata(ev *session.Event, meta map[string]any, messageID *string) {
+	if ev == nil {
+		return
 	}
-	if chunk.MessageId != nil && *chunk.MessageId != "" {
+	if id, ok := meta["messageId"]; ok {
 		if ev.CustomMetadata == nil {
 			ev.CustomMetadata = map[string]any{}
 		}
-		ev.CustomMetadata["acp_message_id"] = *chunk.MessageId
+		ev.CustomMetadata["acp_message_id"] = id
 	}
-	copyACPProviderErrorMetadata(ev, chunk.Meta)
-	return ev, true
+	if messageID != nil && *messageID != "" {
+		if ev.CustomMetadata == nil {
+			ev.CustomMetadata = map[string]any{}
+		}
+		ev.CustomMetadata["acp_message_id"] = *messageID
+	}
 }
 
 func copyACPProviderErrorMetadata(ev *session.Event, meta map[string]any) {
@@ -275,6 +284,8 @@ func mapACPAgentThoughtChunk(ctx context.Context, logger logger, invocationID st
 	ev := session.NewEvent(ctx, invocationID)
 	ev.Content = genai.NewContentFromParts([]*genai.Part{part}, genai.RoleModel)
 	ev.Partial = true
+	copyACPMessageMetadata(ev, chunk.Meta, chunk.MessageId)
+	copyACPProviderErrorMetadata(ev, chunk.Meta)
 	return ev, true
 }
 

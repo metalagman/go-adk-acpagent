@@ -1,12 +1,12 @@
 # go-adk-acpagent
 
-[![test](https://github.com/normahq/go-adk-acpagent/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/normahq/go-adk-acpagent/actions/workflows/test.yml)
-[![lint](https://github.com/normahq/go-adk-acpagent/actions/workflows/lint.yml/badge.svg?branch=main)](https://github.com/normahq/go-adk-acpagent/actions/workflows/lint.yml)
-[![security](https://github.com/normahq/go-adk-acpagent/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/normahq/go-adk-acpagent/actions/workflows/security.yml)
-[![release](https://github.com/normahq/go-adk-acpagent/actions/workflows/release.yml/badge.svg)](https://github.com/normahq/go-adk-acpagent/actions/workflows/release.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/normahq/go-adk-acpagent/v2.svg)](https://pkg.go.dev/github.com/normahq/go-adk-acpagent/v2)
-[![License](https://img.shields.io/github/license/normahq/go-adk-acpagent)](LICENSE)
-[![Version](https://img.shields.io/github/v/tag/normahq/go-adk-acpagent?label=version)](https://github.com/normahq/go-adk-acpagent/tags)
+[![test](https://github.com/metalagman/go-adk-acpagent/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/metalagman/go-adk-acpagent/actions/workflows/test.yml)
+[![lint](https://github.com/metalagman/go-adk-acpagent/actions/workflows/lint.yml/badge.svg?branch=main)](https://github.com/metalagman/go-adk-acpagent/actions/workflows/lint.yml)
+[![security](https://github.com/metalagman/go-adk-acpagent/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/metalagman/go-adk-acpagent/actions/workflows/security.yml)
+[![release](https://github.com/metalagman/go-adk-acpagent/actions/workflows/release.yml/badge.svg)](https://github.com/metalagman/go-adk-acpagent/actions/workflows/release.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/metalagman/go-adk-acpagent/v2.svg)](https://pkg.go.dev/github.com/metalagman/go-adk-acpagent/v2)
+[![License](https://img.shields.io/github/license/metalagman/go-adk-acpagent)](LICENSE)
+[![Version](https://img.shields.io/github/v/tag/metalagman/go-adk-acpagent?label=version)](https://github.com/metalagman/go-adk-acpagent/tags)
 
 **Run ACP-compatible coding agents as Google ADK `agent.Agent`
 implementations.**
@@ -36,7 +36,7 @@ want to run is exposed as an ACP command.
 ## Try It With OpenCode
 
 ```sh
-go get github.com/normahq/go-adk-acpagent/v2
+go get github.com/metalagman/go-adk-acpagent/v2
 ```
 
 ```go
@@ -50,7 +50,7 @@ import (
 	"log/slog"
 	"os"
 
-	acpagent "github.com/normahq/go-adk-acpagent/v2"
+	acpagent "github.com/metalagman/go-adk-acpagent/v2"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/session"
@@ -160,7 +160,7 @@ Runnable examples are available for [OpenCode](examples/opencode),
 ACP provider error metadata helpers are available from:
 
 ```go
-import "github.com/normahq/go-adk-acpagent/v2/acperror"
+import "github.com/metalagman/go-adk-acpagent/v2/acperror"
 ```
 
 ## Documentation By Task
