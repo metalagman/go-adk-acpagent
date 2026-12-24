@@ -96,6 +96,243 @@ func TestSessionControllerValidatesAndChangesModel(t *testing.T) {
 	}
 }
 
+func TestSessionControllerInspectAttachesFreshEmptySession(t *testing.T) {
+	methodLog := t.TempDir() + "/methods.log"
+	a, err := NewWithContext(t.Context(), Config{
+		Command: helperCommandWithEnv(t, map[string]string{
+			"GO_CURRENT_SESSION_MODEL": "model-a",
+			"GO_EXPECT_SESSION_MODEL":  "model-b",
+			"GO_SESSION_MODELS":        "model-a,model-b",
+			"GO_METHOD_LOG":            methodLog,
+			"GO_EXPECT_PROMPTS":        expectedPromptsJSON(t, instructionPrompt("global base\n\ndeveloper guide", "hello")),
+		}),
+		WorkingDir:        t.TempDir(),
+		GlobalInstruction: "global base",
+		Instruction:       "developer guide",
+		SessionConfig:     []SessionConfigValue{SelectSessionConfigValue("model", "model-b")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeTestCloser(t, a)
+
+	svc := session.InMemoryService()
+	created, err := svc.Create(t.Context(), &session.CreateRequest{AppName: "fresh", UserID: "u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	control := a.SessionControl()
+	snapshot := control.Inspect(t.Context(), created.Session)
+	if snapshot.Status != SessionControlAvailable || snapshot.CurrentModel != "model-b" {
+		t.Fatalf("Inspect(fresh) = %#v, want available model-b", snapshot)
+	}
+	if len(snapshot.Models) != 2 {
+		t.Fatalf("Inspect(fresh) models = %#v, want 2", snapshot.Models)
+	}
+	rawState, err := created.Session.State().Get(SessionStateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, ok := rawState.(map[string]any)
+	if !ok || state["session_id"] != "session-1" {
+		t.Fatalf("fresh ACP state = %#v", rawState)
+	}
+	if got := state[pendingPromptInstructionsStateField]; got != "global base\n\ndeveloper guide" {
+		t.Fatalf("pending prompt instructions = %#v", got)
+	}
+	methods, err := os.ReadFile(methodLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(methods), "session/new") != 1 || strings.Contains(string(methods), "session/prompt") {
+		t.Fatalf("fresh Inspect methods:\n%s", methods)
+	}
+	if got := control.ValidateModel(t.Context(), created.Session, "model-b"); got.Outcome != ModelValidationSupported {
+		t.Fatalf("ValidateModel(model-b) = %#v", got)
+	}
+	if got := control.ChangeModel(t.Context(), created.Session, "model-b"); got.Outcome != ModelChangeApplied || got.EffectiveModel != "model-b" {
+		t.Fatalf("ChangeModel(model-b) = %#v", got)
+	}
+	methods, err = os.ReadFile(methodLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(methods), "session/new") != 1 {
+		t.Fatalf("model control created another session:\n%s", methods)
+	}
+
+	r, err := runnerpkg.New(runnerpkg.Config{AppName: "fresh", Agent: a, SessionService: svc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ev, runErr := range r.Run(t.Context(), "u", created.Session.ID(), genai.NewContentFromText("hello", genai.RoleUser), agent.RunConfig{}) {
+		if runErr != nil {
+			t.Fatal(runErr)
+		}
+		_ = ev
+	}
+	stored, err := svc.Get(t.Context(), &session.GetRequest{AppName: "fresh", UserID: "u", SessionID: created.Session.ID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawState, err = stored.Session.State().Get(SessionStateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, ok := rawState.(map[string]any); !ok || state[pendingPromptInstructionsStateField] != nil {
+		t.Fatalf("pending prompt instructions not cleared: %#v", rawState)
+	}
+}
+
+type failingState struct {
+	session.State
+}
+
+func (failingState) Set(string, any) error { return errors.New("state write failed") }
+
+type failingStateSession struct {
+	session.Session
+}
+
+func (s failingStateSession) State() session.State { return failingState{State: s.Session.State()} }
+
+func TestSessionControllerFreshAttachStateWriteFailure(t *testing.T) {
+	a, err := NewWithContext(t.Context(), Config{
+		Command: helperCommandWithEnv(t, map[string]string{
+			"GO_CURRENT_SESSION_MODEL": "model-a",
+			"GO_EXPECT_SESSION_MODEL":  "model-a",
+		}),
+		WorkingDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeTestCloser(t, a)
+	svc := session.InMemoryService()
+	created, err := svc.Create(t.Context(), &session.CreateRequest{AppName: "state-write-failure", UserID: "u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := a.SessionControl().Inspect(t.Context(), failingStateSession{Session: created.Session})
+	if snapshot.Status != SessionControlFailed || snapshot.Code != "state_write_failed" {
+		t.Fatalf("Inspect() = %#v, want failed state_write_failed", snapshot)
+	}
+}
+
+func TestSessionControllerFreshAttachCanceledSessionNew(t *testing.T) {
+	a, err := NewWithContext(t.Context(), Config{
+		Command: helperCommandWithEnv(t, map[string]string{
+			"GO_CURRENT_SESSION_MODEL": "model-a",
+			"GO_EXPECT_SESSION_MODEL":  "model-a",
+			"GO_HANG_SESSION_NEW_AT":   "1",
+		}),
+		WorkingDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeTestCloser(t, a)
+	svc := session.InMemoryService()
+	created, err := svc.Create(t.Context(), &session.CreateRequest{AppName: "canceled-session-new", UserID: "u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	snapshot := a.SessionControl().Inspect(ctx, created.Session)
+	if snapshot.Status != SessionControlFailed || snapshot.Code != "canceled" {
+		t.Fatalf("Inspect() = %#v, want failed canceled", snapshot)
+	}
+}
+
+func TestSessionControllerFreshAttachFailureModes(t *testing.T) {
+	testCases := []struct {
+		name         string
+		env          map[string]string
+		configure    func(*Config)
+		wantStatus   SessionControlStatus
+		wantCode     string
+		wantNoCreate bool
+	}{
+		{name: "session new failed", env: map[string]string{"GO_FAIL_SESSION_NEW_AT": "1"}, wantStatus: SessionControlFailed, wantCode: "attach_failed"},
+		{name: "required config failed", env: map[string]string{
+			"GO_DISABLE_SET_CONFIG_OPTION": "1", "GO_EXPECT_SESSION_MODEL": "model-b", "GO_SESSION_MODELS": "model-a,model-b",
+		},
+			configure: func(cfg *Config) {
+				cfg.SessionConfig = []SessionConfigValue{SelectSessionConfigValue("model", "model-b")}
+			},
+			wantStatus: SessionControlFailed, wantCode: "configuration_failed"},
+		{name: "desired model rejected", env: map[string]string{},
+			configure:  func(cfg *Config) { model := "model-missing"; cfg.DesiredModel = &model },
+			wantStatus: SessionControlFailed, wantCode: "model_unavailable"},
+		{name: "model descriptor absent", env: map[string]string{"GO_OMIT_MODEL_DESCRIPTOR": "1"}, wantStatus: SessionControlFailed, wantCode: "descriptor_invalid"},
+		{name: "foreign owner", env: map[string]string{}, configure: func(*Config) {}, wantStatus: SessionControlUnavailable, wantCode: "attachment_unavailable", wantNoCreate: true},
+		{name: "attachment indeterminate", env: map[string]string{}, configure: func(*Config) {}, wantStatus: SessionControlUnavailable, wantCode: "attachment_unavailable", wantNoCreate: true},
+		{name: "invalid instruction meta", env: map[string]string{}, configure: func(cfg *Config) { cfg.GlobalInstruction = "base" }, wantStatus: SessionControlFailed, wantCode: "invalid_state", wantNoCreate: true},
+		{name: "existing history", env: map[string]string{}, configure: func(*Config) {}, wantStatus: SessionControlUnavailable, wantCode: "attachment_unavailable", wantNoCreate: true},
+		{name: "instruction provider", env: map[string]string{}, configure: func(cfg *Config) {
+			cfg.InstructionProvider = func(agent.ReadonlyContext) (string, error) { return "dynamic", nil }
+		}, wantStatus: SessionControlUnavailable, wantCode: "attachment_unavailable", wantNoCreate: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{
+				"GO_CURRENT_SESSION_MODEL": "model-a",
+				"GO_EXPECT_SESSION_MODEL":  "model-a",
+				"GO_METHOD_LOG":            t.TempDir() + "/methods.log",
+			}
+			for key, value := range tc.env {
+				env[key] = value
+			}
+			cfg := Config{Command: helperCommandWithEnv(t, env), WorkingDir: t.TempDir()}
+			if tc.configure != nil {
+				tc.configure(&cfg)
+			}
+			a, err := NewWithContext(t.Context(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeTestCloser(t, a)
+			svc := session.InMemoryService()
+			created, err := svc.Create(t.Context(), &session.CreateRequest{AppName: "fresh-failure", UserID: "u"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch tc.name {
+			case "foreign owner":
+				if err := created.Session.State().Set(SessionStateKey, map[string]any{"owner": "another-provider", "session_id": "other"}); err != nil {
+					t.Fatal(err)
+				}
+			case "attachment indeterminate":
+				if err := created.Session.State().Set(SessionStateKey, map[string]any{"attachment_indeterminate": true}); err != nil {
+					t.Fatal(err)
+				}
+			case "invalid instruction meta":
+				if err := created.Session.State().Set(SessionStateKey, map[string]any{"meta": map[string]any{"codex": "invalid"}}); err != nil {
+					t.Fatal(err)
+				}
+			case "existing history":
+				if err := svc.AppendEvent(t.Context(), created.Session, session.NewEvent(t.Context(), "prior-event")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			snapshot := a.SessionControl().Inspect(t.Context(), created.Session)
+			if snapshot.Status != tc.wantStatus || snapshot.Code != tc.wantCode {
+				t.Fatalf("Inspect() = %#v, want status %q code %q", snapshot, tc.wantStatus, tc.wantCode)
+			}
+			if tc.wantNoCreate {
+				methods, err := os.ReadFile(env["GO_METHOD_LOG"])
+				if err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(methods), "session/new") {
+					t.Fatalf("Inspect() unexpectedly created a session:\n%s", methods)
+				}
+			}
+		})
+	}
+}
+
 func TestSessionControllerSuccessfulChangeKeepsAttachmentToken(t *testing.T) {
 	a, err := NewWithContext(t.Context(), Config{
 		Command: helperCommandWithEnv(t, map[string]string{

@@ -3,6 +3,7 @@ package acpagent
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 
 	"google.golang.org/adk/v2/session"
@@ -31,15 +32,16 @@ func sessionKey(sess session.Session) (adkSessionKey, error) {
 }
 
 type modelRegistryEntry struct {
-	entryToken      uint64
-	insertSequence  uint64
-	attachmentToken uint64
-	attachmentID    string
-	refs            int
-	busy            bool
-	liveDesired     string
-	control         *sessionControlState
-	controlToken    uint64
+	entryToken                uint64
+	insertSequence            uint64
+	attachmentToken           uint64
+	attachmentID              string
+	refs                      int
+	busy                      bool
+	liveDesired               string
+	control                   *sessionControlState
+	controlToken              uint64
+	pendingPromptInstructions string
 }
 
 type modelAdmission struct {
@@ -253,4 +255,18 @@ func (a *modelAdmission) invalidateVerification() {
 	a.entry.control = nil
 	a.entry.controlToken = 0
 	a.registry.mu.Unlock()
+}
+
+func (a *modelAdmission) setPendingPromptInstructions(value string) {
+	a.registry.mu.Lock()
+	a.entry.pendingPromptInstructions = strings.TrimSpace(value)
+	a.registry.mu.Unlock()
+}
+
+func (a *modelAdmission) takePendingPromptInstructions() string {
+	a.registry.mu.Lock()
+	defer a.registry.mu.Unlock()
+	value := strings.TrimSpace(a.entry.pendingPromptInstructions)
+	a.entry.pendingPromptInstructions = ""
+	return value
 }

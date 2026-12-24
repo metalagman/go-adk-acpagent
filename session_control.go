@@ -135,7 +135,9 @@ func newAttachmentGeneration() (string, error) {
 
 // Inspect returns an authoritative snapshot when the exact stored ACP session
 // is attached to this Agent process. It may resume that existing session to
-// refresh descriptors, but never creates a session or sends a prompt.
+// refresh descriptors. For a brand-new empty ADK session with no stored ACP
+// binding, Inspect creates and attaches one remote ACP session so model
+// discovery works before the first prompt; it never sends a prompt.
 func (c *SessionController) Inspect(ctx context.Context, sess session.Session) SessionControlSnapshot {
 	a := c.agent
 	if a == nil || sess == nil || ctx == nil {
@@ -169,6 +171,9 @@ func (c *SessionController) inspectHeld(ctx context.Context, sess session.Sessio
 	}
 	if control := admission.observed(); control != nil {
 		return control.snapshot(SessionControlAvailable, "")
+	}
+	if cfg.sessionID == "" && c.canAttachFreshSession(sess, cfg, admission) {
+		return c.attachFreshSessionHeld(ctx, sess, cfg, admission)
 	}
 	if cfg.sessionID == "" || !a.client.SupportsSessionResume() {
 		return unavailableControl(SessionControlUnavailable, "attachment_unavailable")
@@ -209,6 +214,85 @@ func (c *SessionController) inspectHeld(ctx context.Context, sess session.Sessio
 	if !admission.confirmCurrentAttachment(control, attachment) {
 		return unavailableControl(SessionControlFailed, "attachment_unavailable")
 	}
+	return control.snapshot(SessionControlAvailable, "")
+}
+
+// canAttachFreshSession limits implicit attachment to a brand-new empty ADK
+// session that has no foreign ACP owner or stored session binding. Provider
+// switching inspects an existing session with history, so it never triggers
+// this creation path.
+func (c *SessionController) canAttachFreshSession(sess session.Session, cfg acpSessionConfig, admission *modelAdmission) bool {
+	a := c.agent
+	if a == nil || sess == nil || sess.Events() == nil || sess.Events().Len() != 0 {
+		return false
+	}
+	if cfg.attachmentIndeterminate || admission.attachedRemoteID() != "" {
+		return false
+	}
+	if a.instructionProvider != nil || a.globalInstructionProvider != nil {
+		return false
+	}
+	if live := liveACPState(sess); live != nil {
+		owner, _ := live[ownerStateField].(string)
+		if owner != "" && owner != a.ownerID() {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *SessionController) attachFreshSessionHeld(
+	ctx context.Context,
+	sess session.Session,
+	cfg acpSessionConfig,
+	admission *modelAdmission,
+) SessionControlSnapshot {
+	a := c.agent
+	instructions := resolvedInstructionParts{
+		global:      strings.TrimSpace(a.globalInstruction),
+		instruction: strings.TrimSpace(a.instruction),
+	}
+	cfg, err := addInstructionMetaToSessionConfig(cfg, instructions)
+	if err != nil {
+		return unavailableControl(SessionControlFailed, "invalid_state")
+	}
+	setup, cancel := a.setupContext(ctx)
+	defer cancel()
+	resp, err := a.client.NewSessionWithMeta(setup, cfg.cwd, a.mcpServers, cfg.meta)
+	if err != nil {
+		if ctx.Err() != nil || setup.Err() != nil {
+			return unavailableControl(SessionControlFailed, "canceled")
+		}
+		return unavailableControl(SessionControlFailed, "attach_failed")
+	}
+	sessionID := strings.TrimSpace(string(resp.SessionId))
+	active := &activePrompt{sessionID: acp.SessionId(sessionID), logger: a.logger.withContext(ctx)}
+	if err := a.client.beginSessionOperation(active); err != nil {
+		return controlSnapshotForAdmissionError(err)
+	}
+	defer a.client.endSessionOperation(active)
+	valuesToApply := mergeSessionConfigValues(cfg.configValues, cfg.desiredConfigValues)
+	configValues, finalOptions, configErr := a.client.applySessionConfigRequiredWithOptions(
+		setup, sessionID, valuesToApply, resp.ConfigOptions, resp.Modes, cfg.desiredConfigValues,
+	)
+	if configErr != nil {
+		return unavailableControl(SessionControlFailed, "configuration_failed")
+	}
+	if len(configValues) > 0 {
+		cfg.configValues = withoutModelConfigOptions(configValues, finalOptions)
+	}
+	control, modelErr := a.applyDesiredModelHeld(setup, admission, sessionID, finalOptions)
+	if modelErr != nil {
+		return unavailableControl(SessionControlFailed, "model_unavailable")
+	}
+	if control == nil {
+		return unavailableControl(SessionControlFailed, "descriptor_invalid")
+	}
+	pending := strings.TrimSpace(instructions.combined())
+	if err := a.persistRemoteSessionBindingWithPending(sess, sessionID, cfg.metaJSON, cfg.configValues, pending, control); err != nil {
+		return unavailableControl(SessionControlFailed, "state_write_failed")
+	}
+	admission.setPendingPromptInstructions(pending)
 	return control.snapshot(SessionControlAvailable, "")
 }
 
