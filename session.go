@@ -41,14 +41,15 @@ func BooleanSessionConfigValue(id string, value bool) SessionConfigValue {
 var ErrSessionAttachmentIndeterminate = errors.New("acp session attachment outcome is indeterminate; reset the session")
 
 type acpSessionConfig struct {
-	attachmentIndeterminate bool
-	sessionID               string
-	configValues            []SessionConfigValue
-	desiredConfigValues     []SessionConfigValue
-	cwd                     string
-	meta                    map[string]any
-	metaJSON                string
-	control                 *sessionControlState
+	attachmentIndeterminate   bool
+	sessionID                 string
+	configValues              []SessionConfigValue
+	desiredConfigValues       []SessionConfigValue
+	cwd                       string
+	meta                      map[string]any
+	metaJSON                  string
+	pendingPromptInstructions string
+	control                   *sessionControlState
 }
 
 type remoteSession struct {
@@ -97,6 +98,9 @@ const (
 	// CWDStateKey is the ADK session-state key used to override the ACP
 	// session working directory for a single ADK session.
 	CWDStateKey = "cwd"
+	// pendingPromptInstructionsStateField preserves startup instructions when
+	// model inspection attaches a fresh remote session before the first prompt.
+	pendingPromptInstructionsStateField = "pending_prompt_instructions"
 )
 
 func (a *Agent) maybeSaveOutputToState(event *session.Event, output string) {
@@ -153,10 +157,21 @@ func (a *Agent) ensureRemoteSessionHeld(ctx adkagent.InvocationContext, logCtx c
 			logger.Debug().
 				Str("acp_session_id", cfg.sessionID).
 				Msg("using acp session id from adk session state")
-			if err := a.persistRemoteSessionBinding(ctx, cfg.sessionID, cfg.metaJSON, cfg.configValues, nil); err != nil {
+			if err := a.persistRemoteSessionBindingWithPending(ctx.Session(), cfg.sessionID, cfg.metaJSON, cfg.configValues, cfg.pendingPromptInstructions); err != nil {
 				return remoteSession{}, err
 			}
-			remote := remoteSession{id: cfg.sessionID, configValues: cfg.configValues, metaJSON: cfg.metaJSON}
+			pending := strings.TrimSpace(cfg.pendingPromptInstructions)
+			if cfg.sessionID == admission.attachedRemoteID() {
+				if memoryPending := admission.takePendingPromptInstructions(); memoryPending != "" {
+					if pending == "" {
+						pending = memoryPending
+					}
+				}
+			}
+			remote := remoteSession{
+				id: cfg.sessionID, configValues: cfg.configValues, metaJSON: cfg.metaJSON,
+				fresh: pending != "", firstPromptInstructions: pending,
+			}
 			return a.verifyExistingDesiredHeld(ctx, logCtx, logger, cfg, remote, admission)
 		}
 	}
@@ -296,10 +311,21 @@ func (a *Agent) recoverRemoteSessionHeld(ctx adkagent.InvocationContext, logCtx 
 			logger.Debug().
 				Str("acp_session_id", cfg.sessionID).
 				Msg("acp session already active after prompt failure")
-			if err := a.persistRemoteSessionBinding(ctx, cfg.sessionID, cfg.metaJSON, cfg.configValues, nil); err != nil {
+			if err := a.persistRemoteSessionBindingWithPending(ctx.Session(), cfg.sessionID, cfg.metaJSON, cfg.configValues, cfg.pendingPromptInstructions); err != nil {
 				return remoteSession{}, err
 			}
-			remote := remoteSession{id: cfg.sessionID, configValues: cfg.configValues, metaJSON: cfg.metaJSON}
+			pending := strings.TrimSpace(cfg.pendingPromptInstructions)
+			if cfg.sessionID == admission.attachedRemoteID() {
+				if memoryPending := admission.takePendingPromptInstructions(); memoryPending != "" {
+					if pending == "" {
+						pending = memoryPending
+					}
+				}
+			}
+			remote := remoteSession{
+				id: cfg.sessionID, configValues: cfg.configValues, metaJSON: cfg.metaJSON,
+				fresh: pending != "", firstPromptInstructions: pending,
+			}
 			return a.verifyExistingDesiredHeld(ctx, logCtx, logger, cfg, remote, admission)
 		}
 		if !isACPResumeUnknownSessionError(err) {
@@ -471,11 +497,18 @@ func buildACPState(remoteSessionID, metaJSON string) map[string]any {
 }
 
 func buildACPStateWithConfigValues(remoteSessionID, metaJSON string, configValues []SessionConfigValue) map[string]any {
+	return buildACPStateWithPendingInstructions(remoteSessionID, metaJSON, configValues, "")
+}
+
+func buildACPStateWithPendingInstructions(remoteSessionID, metaJSON string, configValues []SessionConfigValue, pendingPromptInstructions string) map[string]any {
 	acpState := map[string]any{
 		"session_id": remoteSessionID,
 	}
 	if normalized := normalizeSessionConfigValues(configValues); len(normalized) > 0 {
 		acpState["config_values"] = sessionConfigValuesToState(normalized)
+	}
+	if pending := strings.TrimSpace(pendingPromptInstructions); pending != "" {
+		acpState[pendingPromptInstructionsStateField] = pending
 	}
 	if strings.TrimSpace(metaJSON) == "" || metaJSON == "{}" {
 		return acpState
@@ -627,7 +660,18 @@ func parseAnySessionConfigValueMaps(values []map[string]any) ([]SessionConfigVal
 }
 
 func (a *Agent) persistRemoteSessionBinding(ctx adkagent.InvocationContext, remoteSessionID, metaJSON string, configValues []SessionConfigValue, controls ...*sessionControlState) error {
-	if ctx == nil || ctx.Session() == nil || strings.TrimSpace(remoteSessionID) == "" {
+	if ctx == nil {
+		return nil
+	}
+	return a.persistRemoteSessionBindingForSession(ctx.Session(), remoteSessionID, metaJSON, configValues, "", controls...)
+}
+
+func (a *Agent) persistRemoteSessionBindingWithPending(sess session.Session, remoteSessionID, metaJSON string, configValues []SessionConfigValue, pendingPromptInstructions string, controls ...*sessionControlState) error {
+	return a.persistRemoteSessionBindingForSession(sess, remoteSessionID, metaJSON, configValues, pendingPromptInstructions, controls...)
+}
+
+func (a *Agent) persistRemoteSessionBindingForSession(sess session.Session, remoteSessionID, metaJSON string, configValues []SessionConfigValue, pendingPromptInstructions string, controls ...*sessionControlState) error {
+	if sess == nil || strings.TrimSpace(remoteSessionID) == "" {
 		return nil
 	}
 
@@ -635,15 +679,9 @@ func (a *Agent) persistRemoteSessionBinding(ctx adkagent.InvocationContext, remo
 	if len(controls) > 0 {
 		control = controls[0]
 	}
-	acpState := a.ownedState(ctx.Session(), buildACPStateWithConfigValues(remoteSessionID, metaJSON, withoutModelConfig(configValues, control)))
-	if currentACPStateMatches(ctx.Session(), remoteSessionID, metaJSON) {
-		if err := ctx.Session().State().Set(SessionStateKey, cloneAnyMap(acpState)); err != nil {
-			return fmt.Errorf("set live acp session state: %w", err)
-		}
-		return nil
-	}
-
-	if err := ctx.Session().State().Set(SessionStateKey, cloneAnyMap(acpState)); err != nil {
+	state := buildACPStateWithPendingInstructions(remoteSessionID, metaJSON, withoutModelConfig(configValues, control), pendingPromptInstructions)
+	acpState := a.ownedState(sess, state)
+	if err := sess.State().Set(SessionStateKey, cloneAnyMap(acpState)); err != nil {
 		return fmt.Errorf("set live acp session state: %w", err)
 	}
 	return nil
@@ -765,6 +803,13 @@ func (a *Agent) resolveSessionConfigForSession(sess session.Session) (acpSession
 			return acpSessionConfig{}, fmt.Errorf("adk session state %q.config_values: %w", SessionStateKey, err)
 		}
 		cfg.configValues = configValues
+	}
+	if rawPending, ok := state[pendingPromptInstructionsStateField]; ok {
+		pending, ok := rawPending.(string)
+		if !ok {
+			return acpSessionConfig{}, fmt.Errorf("adk session state %q.%s must be a string; got %T", SessionStateKey, pendingPromptInstructionsStateField, rawPending)
+		}
+		cfg.pendingPromptInstructions = strings.TrimSpace(pending)
 	}
 	cfg.control = parseSessionControlState(state[controlStateField])
 	cfg, err = a.applyForeignOwnership(cfg, state)

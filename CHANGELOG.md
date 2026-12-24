@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Attach one remote ACP session when model inspection targets a brand-new empty ADK session, and preserve startup instructions for its first prompt.
 - Move the module to `github.com/metalagman/go-adk-acpagent/v2`.
 - Preserve ACP message IDs and provider error metadata on agent thought chunks.
 - Allow callers to supply an exact ACP subprocess environment while preserving
