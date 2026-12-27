@@ -1,8 +1,5 @@
 version: "3"
 
-env:
-  GOCACHE: '{{.TASKFILE_DIR}}/.cache/go-build'
-
 tasks:
   default:
     desc: Run the full local quality gate
@@ -16,6 +13,11 @@ tasks:
       - coverage
       - lint
       - security
+
+  fmt:
+    desc: Format Go sources
+    cmds:
+      - go fmt ./...
 
   test:
     desc: Run unit tests
@@ -43,10 +45,41 @@ tasks:
     cmds:
       - go test -tags 'integration opencode' ./...
 
+  examples:check:
+    desc: Build all examples as an external consumer of this checkout
+    cmds:
+      - |
+        set -eu
+        consumer=$(mktemp -d)
+        trap 'rm -rf "$consumer"' EXIT
+        root="$PWD"
+        cp -R examples "$consumer/"
+        cd "$consumer"
+        export GOWORK=off
+        go mod init example.org/consumer
+        go mod edit -require github.com/metalagman/go-adk-acpagent/v3@v3.0.0 -replace "github.com/metalagman/go-adk-acpagent/v3=$root"
+        go mod tidy
+        go build -buildvcs=false ./...
+
+  test:integration:compile:
+    desc: Check integration builds without starting external providers
+    cmds:
+      - go test -run '^$' -tags 'integration codex opencode' ./...
+
+  test:transports:
+    desc: Run the shared ACP transport contract under the race detector
+    cmds:
+      - go test -race -count=1 -run '^Test(Client|AgentRemote)Transports$' .
+
+  coverage:report:
+    desc: Show statement coverage from the last coverage run
+    cmds:
+      - go tool cover -func=coverage.out
+
   coverage:
     desc: Run coverage checks
     cmds:
-      - go test . ./acperror -coverprofile=coverage.out
+      - go test . ./acperror ./stdio ./remote -coverpkg=.,./acperror,./stdio,./remote -coverprofile=coverage.out
       - awk -v coverage="$(go tool cover -func=coverage.out | awk '/^total:/ {sub(/%/, "", $3); print $3}')" 'BEGIN { if (coverage < 95.0) exit 1 }'
 
   install-tools:
