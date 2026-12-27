@@ -7,8 +7,9 @@ when wiring the adapter into an ADK application.
 
 | Task | Start here |
 | --- | --- |
-| Understand lifecycle | [Concepts](concepts.md) |
+| Understand the v3 lifecycle | [Concepts](concepts.md) |
 | Understand ACP-to-ADK event mapping | [Event mapping](event-mapping.md) |
-| Choose a provider command | [Provider recipes](provider-recipes.md) |
-| Manage cwd, session metadata, config values, plans, and output state | [Session state](session-state.md) |
+| Choose stdio, WebSocket, Streamable HTTP, or a custom stream | [Transports](transports.md) |
+| Choose a local provider command | [Provider recipes](provider-recipes.md) |
+| Upgrade from v2 and manage session state | [Session state](session-state.md) |
 | Debug startup, JSON-RPC streams, permissions, and provider errors | [Troubleshooting](troubleshooting.md) |

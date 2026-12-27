@@ -9,13 +9,13 @@ runners, sessions, callbacks, and state.
 
 ## What It Does
 
-The adapter owns one ACP coding-agent subprocess per `Agent` instance. Each ADK
+Each initialized `Agent` owns one full-duplex ACP stream. Each ADK
 invocation uses ADK session state to find or create a remote ACP session, sends
 the user prompt to that ACP session, and maps ACP updates back into ADK events.
 
-The package handles:
+The adapter handles the following operations.
 
-- ACP subprocess startup and shutdown.
+- Opening a stream through `Config.Dial` and closing it on shutdown.
 - ACP `initialize`, `session/new`, `session/resume`, `session/prompt`, and
   prompt update dispatch.
 - ADK event mapping for text, thoughts, tool calls, usage, plan updates, and
@@ -40,18 +40,27 @@ the ACP coding agent and ADK orchestration in the application.
 
 ## How It Works
 
-Create an `Agent` with `NewWithContext`, `Config.Command`,
-`Config.WorkingDir`, and optional process settings. Pass the returned agent to
-an ADK runner and call `Close` during shutdown.
+Create an agent with `acpagent.New(ctx, cfg)`. Supply a stable, nonblank
+`cfg.Name` and a `cfg.Dial` function that opens a fresh stream for each
+attempt. Pass the agent to an ADK runner and call `Close` during shutdown.
+With `LazyInitialization`, the first operation that needs a connection
+triggers dialing and ACP initialization. A failed start allows a later
+explicit attempt. The dial context covers startup only.
+
+The [transport guide](transports.md) covers local subprocesses, remote
+endpoints and custom streams. The low-level `NewClient(ctx, stream, cfg)`
+takes ownership of an already-open stream on success. Call `Initialize`
+before using its session methods and `Close` when finished.
 
 On the first invocation for an ADK session, the adapter creates an ACP session.
 It stores the ACP session ID under `SessionStateKey` so later invocations in
-the same ADK session can reuse or resume that ACP session.
+the same ADK session can reuse or resume that ACP session by name. See
+[session state](session-state.md) for identity rules and the v2 upgrade.
 
 If the ACP agent reports resume capability, the adapter uses `session/resume`
 after prompt failures that indicate a stale or missing active session. ACP
-`session/load` is not used because load replays prior history and this package
-does not project that replay into ADK-visible history.
+`session/load` replays history, so the ADK adapter avoids it during recovery.
+Low-level callers can explicitly use `Client.LoadSession`.
 
 ## Structured User Content
 
@@ -74,7 +83,9 @@ For the optional prompt blocks, conversion is deterministic:
 
 The adapter does not dereference file URIs or create temporary files. Callers
 that own durable attachment storage should prefer `FileData` so an agent with
-only baseline capabilities can consume the local reference.
+only baseline capabilities can consume the reference. The URI must be
+accessible from the agent host. A remote agent cannot automatically read
+files on the ADK host.
 
 Unsupported function, tool, executable-code, or result parts fail explicitly
 instead of being silently discarded. First-turn instructions are prepended as
@@ -89,8 +100,8 @@ content and do not require capability flags.
 `Config.DesiredModel` is the provider-neutral model preference. The adapter
 resolves the ACP select option categorized as `Model`, inspects it before a
 prompt, and applies at most one change followed by authoritative verification.
-It never guesses a literal option ID. This preference is process-local; create
-a replacement Product with the same value to preserve it across restarts.
+It never guesses a literal option ID. Supply the preference again when
+reconstructing the agent after a restart.
 
 `Config.SessionConfig` is applied with ACP `session/set_config_option`. ACP
 session config options are session-bound and can represent model, mode, thought
@@ -107,7 +118,7 @@ or prompt execution can fail with a wrapped ACP request error.
 ## Logs And Stderr
 
 `Config.Logger` accepts `*slog.Logger` and is used for adapter diagnostics. ACP
-subprocess stderr is controlled separately by `Config.Stderr`.
+subprocess diagnostics go to `stdio.Command.Stderr` for local agents.
 
 Debug and trace records contain structural fields such as session IDs, update
 types, content-block types, counts, and byte lengths. Prompt text, encoded
