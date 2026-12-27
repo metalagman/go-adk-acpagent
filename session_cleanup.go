@@ -72,7 +72,7 @@ func (c *Client) cleanupSession(ctx context.Context, id acp.SessionId, deleteHis
 
 	var closeErr error
 	if caps.Close != nil {
-		_, closeErr = c.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: id})
+		_, closeErr = callRPC(c, ctx, c.conn.CloseSession, acp.CloseSessionRequest{SessionId: id})
 		var remote *acp.RequestError
 		if errors.As(closeErr, &remote) && remote.Code == unknownSessionCode {
 			closeErr = nil
@@ -87,7 +87,7 @@ func (c *Client) cleanupSession(ctx context.Context, id acp.SessionId, deleteHis
 	if caps.Delete == nil {
 		return errors.Join(closeErr, errSessionDeleteUnsupported)
 	}
-	_, err := c.conn.UnstableDeleteSession(ctx, acp.UnstableDeleteSessionRequest{SessionId: id})
+	_, err := callRPC(c, ctx, c.conn.UnstableDeleteSession, acp.UnstableDeleteSessionRequest{SessionId: id})
 	if err != nil {
 		err = fmt.Errorf("required session/delete: %w", err)
 	}

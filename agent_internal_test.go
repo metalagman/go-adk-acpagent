@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -938,18 +937,9 @@ func TestAgentSessionConfigErrorBranches(t *testing.T) {
 	if _, err := normalizeACPConfigCWD(acpSessionConfig{cwd: t.TempDir(), meta: map[string]any{"bad": func() {}}}); err == nil || !strings.Contains(err.Error(), "marshal acp session meta") {
 		t.Fatalf("normalizeACPConfigCWD(bad meta) error = %v, want marshal error", err)
 	}
-	if _, err := normalizeACPConfigCWD(acpSessionConfig{cwd: t.TempDir() + "/missing"}); err == nil || !strings.Contains(err.Error(), "stat acp session cwd") {
-		t.Fatalf("normalizeACPConfigCWD(missing cwd) error = %v, want stat error", err)
-	}
-	file, err := os.CreateTemp(t.TempDir(), "cwd-file-*")
-	if err != nil {
-		t.Fatalf("CreateTemp() error = %v", err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatalf("file.Close() error = %v", err)
-	}
-	if _, err := normalizeACPConfigCWD(acpSessionConfig{cwd: file.Name()}); err == nil || !strings.Contains(err.Error(), "is not a directory") {
-		t.Fatalf("normalizeACPConfigCWD(file cwd) error = %v, want not directory", err)
+	remote := "/remote/only/workspace with trailing space "
+	if got, err := normalizeACPConfigCWD(acpSessionConfig{cwd: remote}); err != nil || got.cwd != remote {
+		t.Fatalf("remote cwd = %q, %v", got.cwd, err)
 	}
 
 	if _, err := addInstructionMetaToSessionConfig(acpSessionConfig{
@@ -984,7 +974,7 @@ func TestAgentSessionConfigErrorBranches(t *testing.T) {
 		UserID:  "test-user",
 		State: map[string]any{
 			SessionStateKey: map[string]any{
-				"session_id": "session-1",
+				ownerStateField: testAgentName, "session_id": "session-1",
 				"config_values": []any{
 					map[string]any{"id": "model", "value": "state-model"},
 				},
@@ -995,7 +985,7 @@ func TestAgentSessionConfigErrorBranches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
-	configuredValues, err := (&Agent{
+	configuredValues, err := (&Agent{ownerKey: testAgentName,
 		workingDir:    t.TempDir(),
 		sessionConfig: []SessionConfigValue{{ID: "model", Value: "configured-model"}, {ID: "mode", Value: "code"}},
 	}).resolveSessionConfig(testInvocationContext{session: created.Session})
@@ -1011,7 +1001,7 @@ func TestAgentSessionConfigErrorBranches(t *testing.T) {
 		t.Errorf("resolveSessionConfig(configured values) desiredConfigValues mismatch (-want +got):\n%s", diff)
 	}
 
-	stateValues, err := (&Agent{workingDir: t.TempDir()}).resolveSessionConfig(testInvocationContext{session: created.Session})
+	stateValues, err := (&Agent{ownerKey: testAgentName, workingDir: t.TempDir()}).resolveSessionConfig(testInvocationContext{session: created.Session})
 	if err != nil {
 		t.Fatalf("resolveSessionConfig(state values) error = %v", err)
 	}

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/metalagman/go-adk-acpagent/v3/stdio"
 )
 
 func ExampleNewClient() {
@@ -26,10 +28,15 @@ func ExampleNewClient() {
 	}
 	defer func() { _ = os.RemoveAll(workingDir) }()
 
-	client, err := NewClient(ctx, ClientConfig{
-		Command: []string{os.Args[0], "-test.run=TestACPHelperProcess", "--"},
-	})
+	cmd := stdio.Command{Args: []string{os.Args[0], "-test.run=TestACPHelperProcess", "--"}}
+	stream, err := cmd.Dial(ctx)
 	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	client, err := NewClient(ctx, stream, ClientConfig{})
+	if err != nil {
+		_ = stream.Close()
 		fmt.Println(err)
 		return
 	}

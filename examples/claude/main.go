@@ -8,7 +8,8 @@ import (
 	"log/slog"
 	"os"
 
-	acpagent "github.com/metalagman/go-adk-acpagent/v2"
+	acpagent "github.com/metalagman/go-adk-acpagent/v3"
+	"github.com/metalagman/go-adk-acpagent/v3/stdio"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/session"
@@ -27,11 +28,11 @@ func run() error {
 		Level: slog.LevelInfo,
 	}))
 
-	agentRuntime, err := acpagent.NewWithContext(ctx, acpagent.Config{
-		Command:    []string{"npx", "-y", "@zed-industries/claude-code-acp@latest"},
+	agentRuntime, err := acpagent.New(ctx, acpagent.Config{
+		Name:       "claude",
+		Dial:       stdio.Command{Args: []string{"npx", "-y", "@zed-industries/claude-code-acp@latest"}, Dir: "/workspace", Stderr: io.Discard}.Dial,
 		WorkingDir: "/workspace",
 		Logger:     logger,
-		Stderr:     io.Discard,
 	})
 	if err != nil {
 		return fmt.Errorf("create agent: %w", err)
@@ -76,4 +77,3 @@ func run() error {
 	fmt.Println()
 	return nil
 }
-

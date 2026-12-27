@@ -3,8 +3,11 @@ package acpagent
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -13,15 +16,13 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/go-cmp/cmp"
+	"github.com/metalagman/go-adk-acpagent/v3/stdio"
 	"google.golang.org/adk/v2/session"
 )
 
 func TestACPHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_ACP_HELPER") != "1" && !helperProcessArgument("--acp-helper") {
 		return
-	}
-	if path := helperProcessArgumentValue("--env-dump="); path != "" {
-		must(os.WriteFile(path, []byte(strings.Join(os.Environ(), "\n")), 0600))
 	}
 	if path := os.Getenv("GO_PID_LOG"); path != "" {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
@@ -44,15 +45,6 @@ func helperProcessArgument(want string) bool {
 		}
 	}
 	return false
-}
-
-func helperProcessArgumentValue(prefix string) string {
-	for _, arg := range os.Args {
-		if value, ok := strings.CutPrefix(arg, prefix); ok {
-			return value
-		}
-	}
-	return ""
 }
 
 func runACPHelper(stdin *os.File, stdout *os.File) {
@@ -344,6 +336,9 @@ func runACPHelper(stdin *os.File, stdout *os.File) {
 			_, err = f.WriteString(msg.Method + "\n")
 			must(err)
 			must(f.Close())
+		}
+		if method := os.Getenv("GO_DISCONNECT_METHOD"); method != "" && msg.Method == method {
+			return
 		}
 		if msg.Method == os.Getenv("GO_FAIL_METHOD") {
 			writeEnvelope(stdout, helperEnvelope{JSONRPC: "2.0", ID: msg.ID, Error: &helperError{Code: -32000, Message: "mcp unavailable"}})
@@ -854,7 +849,7 @@ func runACPHelper(stdin *os.File, stdout *os.File) {
 			default:
 				writeEnvelope(stdout, helperEnvelope{JSONRPC: "2.0", ID: msg.ID, Result: mustJSON(struct{}{})})
 			}
-		case acp.AgentMethodSessionCancel:
+		case acp.AgentMethodSessionCancel, "$/cancel_request":
 			// Ignore in helper.
 		default:
 			writeEnvelope(stdout, helperEnvelope{JSONRPC: "2.0", ID: msg.ID, Error: &helperError{Code: -32601, Message: "unsupported"}})
@@ -1367,3 +1362,26 @@ func planSnapshotEntries(t *testing.T, snapshot map[string]any) []map[string]any
 		return nil
 	}
 }
+
+type testClientConfig struct {
+	Command, Environment                  []string
+	WorkingDir, ClientName, ClientVersion string
+	Stderr                                io.Writer
+	Logger                                *slog.Logger
+	PermissionHandler                     ProtocolPermissionHandler
+}
+
+func newTestClient(ctx context.Context, cfg testClientConfig) (*Client, error) {
+	cmd := stdio.Command{Args: cfg.Command, Env: cfg.Environment, Dir: cfg.WorkingDir, Stderr: cfg.Stderr}
+	s, err := cmd.Dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c, err := NewClient(ctx, s, ClientConfig{ClientName: cfg.ClientName, ClientVersion: cfg.ClientVersion, PermissionHandler: cfg.PermissionHandler, Logger: cfg.Logger})
+	if err != nil {
+		_ = s.Close()
+	}
+	return c, err
+}
+
+const testAgentName = "ACPAgent"

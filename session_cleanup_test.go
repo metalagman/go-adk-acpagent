@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/metalagman/go-adk-acpagent/v3/stdio"
 )
 
 func TestAgentCleanupSession(t *testing.T) {
@@ -39,7 +40,11 @@ func TestAgentCleanupSession(t *testing.T) {
 			if tt.supportDelete {
 				env["GO_SUPPORT_SESSION_DELETE"] = "1"
 			}
-			a, err := NewWithContext(t.Context(), Config{Command: helperCommandWithEnv(t, env), WorkingDir: t.TempDir()})
+			a, err := New(t.Context(), Config{
+				Name:       testAgentName,
+				Dial:       stdio.Command{Args: helperCommandWithEnv(t, env)}.Dial,
+				WorkingDir: t.TempDir(),
+			})
 			if err != nil {
 				t.Fatalf("create ACP agent: %v", err)
 			}

@@ -11,30 +11,34 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/metalagman/go-adk-acpagent/v2/acperror"
+	"github.com/metalagman/go-adk-acpagent/v3/acperror"
 	adkagent "google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 )
 
+// DialFunc opens a new full-duplex ACP stream for each attempt. ctx governs
+// opening only. Close must interrupt both a blocked read and a blocked write.
+// On failure the dialer is responsible for its resources.
+type DialFunc func(ctx context.Context) (io.ReadWriteCloser, error)
+
 // Config configures an ACP-backed ADK agent.
 type Config struct {
-	// Context is the base context for the agent's lifecycle.
-	//
-	// Deprecated: Use NewWithContext to pass the lifecycle context explicitly.
-	Context context.Context
-	// LazyInitialization defers process launch and Initialize until the first invocation.
+	// Dial opens a stream for a single initialization attempt.
+	Dial DialFunc
+	// LazyInitialization defers dialing and Initialize until the first invocation.
 	LazyInitialization bool
-	// InitializeTimeout bounds gate waiting, process launch and ACP initialize.
+	// InitializeTimeout bounds gate waiting, dialing and ACP initialize.
 	// Zero inherits SetupTimeout, including its zero/no-extra-deadline behavior.
 	// Negative values are invalid. It does not limit session attachment, prompts
-	// or the lifetime of a successfully initialized process.
+	// or the lifetime of a successfully initialized client.
 	InitializeTimeout time.Duration
 	// SetupTimeout bounds session attachment RPCs and is the default initialize
 	// budget when InitializeTimeout is zero. Zero preserves the caller's deadline.
-	// This does not limit prompts or process lifetime.
+	// This does not limit prompts or connection lifetime.
 	SetupTimeout time.Duration
-	// Name is the display name of the agent. Defaults to "ACPAgent".
+	// Name is the required stable agent identity in an ADK session.
+	// Choose a unique, non-secret name for each distinct backend profile.
 	Name string
 	// Description describes the agent's purpose.
 	Description string
@@ -73,32 +77,9 @@ type Config struct {
 	ClientName string
 	// ClientVersion is the version reported to the ACP server during initialization.
 	ClientVersion string
-	// Command is the argv array used to start the ACP subprocess.
-	Command []string
-	// Environment is the exact environment supplied to the ACP subprocess. A nil
-	// slice gives the subprocess a snapshot of the current process environment
-	// taken when the agent is created, with PWD set to WorkingDir; with lazy
-	// initialization the subprocess starts later with that snapshot, so changes to
-	// the process environment after New are not seen. A non-nil empty slice
-	// starts the subprocess with an empty environment.
-	Environment []string
-	// SessionOwner is an optional stable identity of this backend profile. By
-	// default the identity is derived from Name, Command, the effective
-	// environment and WorkingDir, and an agent only resumes ACP sessions it
-	// created itself. Set it when the environment holds variables that change
-	// between launches. It is stored in the session state as given, so it must
-	// not contain secrets.
-	SessionOwner string
-	// WorkingDir is the default directory for ACP execution:
-	//   - the ACP subprocess is started with this directory as cmd.Dir.
-	//   - ACP session/new uses this as cwd unless overridden per ADK session
-	//     via session state key [CWDStateKey].
-	//
-	// When session state override is present, the override takes precedence for
-	// ACP session cwd selection.
+	// WorkingDir is the absolute session path on the agent host, unless
+	// overridden by CWDStateKey. It is never resolved on the client host.
 	WorkingDir string
-	// Stderr is an optional writer for the ACP subprocess's standard error.
-	Stderr io.Writer
 	// PermissionHandler decides generic agent permission requests at the ADK boundary.
 	PermissionHandler PermissionHandler
 	// Logger is the slog logger to use for this agent.
@@ -106,24 +87,19 @@ type Config struct {
 	Logger *slog.Logger
 	// MCPServers is the map of MCP server configurations.
 	MCPServers map[string]MCPServerConfig
-	// SessionService is ignored. ACP session bindings are recorded through the
-	// ADK session state exposed by the invocation context.
-	SessionService session.Service
 	// OutputKey stores the final visible model output in session state delta for this invocation.
 	// When set, the final non-partial turn-complete event includes
 	// event.Actions.StateDelta[OutputKey] = final visible output text.
 	OutputKey string
 }
 
-// Agent is an ADK agent implementation backed by an Agent Client Protocol (ACP)
-// coding-agent subprocess.
-// It manages the subprocess lifecycle and maps ACP sessions to ADK sessions.
+// Agent maps ACP sessions on a single connection to ADK sessions.
 type Agent struct {
 	adkagent.Agent
 
 	client                    *Client
 	lifecycle                 context.Context
-	processContext            context.Context
+	dial                      DialFunc
 	protectAttachments        bool
 	cancelLifecycle           context.CancelFunc
 	clientConfig              ClientConfig
@@ -170,61 +146,22 @@ func (r *promptRunResult) release() {
 }
 
 const (
-	defaultAgentName        = "ACPAgent"
 	defaultAgentDescription = "ACP coding agent exposed through ADK"
 )
 
 var _ adkagent.Agent = (*Agent)(nil)
 
-// New creates an ADK agent backed by an ACP client process.
-//
-// By default it starts the ACP process and performs ACP initialization.
-// Config.LazyInitialization defers both until the first invocation. It creates ACP
-// sessions lazily per ADK session.
-//
-// Per ADK session, callers may provide state overrides:
-//   - [CWDStateKey] (string): override ACP session/new cwd
-//   - [SessionStateKey].meta (object): forwarded to ACP session/new._meta and
-//     session/resume._meta
-//
-// ACP session IDs are agent-owned. The adapter persists the canonical ACP
-// session id under [SessionStateKey].session_id and uses that value for
-// session/resume when the ACP agent advertises resume capability.
-//
-// ACP session/load is not used by this adapter. Per ACP v1, load replays prior
-// history; until that replay is intentionally mapped into ADK-visible history,
-// the adapter restores only through session/resume or creates a new ACP
-// session.
-//
-// If no override is provided, Config.WorkingDir is used as ACP session cwd.
-// The first ACP session created for an ADK session is reused for subsequent
-// invocations in that same ADK session.
-// For newly created ACP sessions, resolved instructions are sent in
-// session/new._meta.codex and prepended to the first real user prompt. The
-// adapter does not send a separate instruction-only prompt.
-//
-// The caller is responsible for calling Close() to shut down the subprocess.
-func New(cfg Config) (*Agent, error) {
-	ctx := cfg.Context
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return newAgent(ctx, cfg)
-}
-
-// NewWithContext creates an ADK agent backed by an ACP client process using ctx
-// for the agent and subprocess lifecycle.
-//
-// The caller must pass a non-nil context and call [Agent.Close] to shut down the
-// subprocess. Config.Context is ignored.
-func NewWithContext(ctx context.Context, cfg Config) (*Agent, error) {
+// New creates an ACP-backed ADK agent. ctx controls the agent lifetime.
+// By default New opens the stream and initializes the protocol immediately.
+// With LazyInitialization the first run or model inspection does this instead.
+// Always call Close to release the agent.
+func New(ctx context.Context, cfg Config) (*Agent, error) {
 	if ctx == nil {
 		return nil, errors.New("context is required")
 	}
-	return newAgent(ctx, cfg)
-}
-
-func newAgent(ctx context.Context, cfg Config) (*Agent, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	desiredModel := ""
 	if cfg.DesiredModel != nil {
 		desiredModel = strings.TrimSpace(*cfg.DesiredModel)
@@ -233,7 +170,7 @@ func newAgent(ctx context.Context, cfg Config) (*Agent, error) {
 		}
 	}
 	if strings.TrimSpace(cfg.Name) == "" {
-		cfg.Name = defaultAgentName
+		return nil, errors.New("agent name is required")
 	}
 	if strings.TrimSpace(cfg.Description) == "" {
 		cfg.Description = defaultAgentDescription
@@ -241,8 +178,8 @@ func newAgent(ctx context.Context, cfg Config) (*Agent, error) {
 
 	l := newLogger(cfg.Logger, "acpagent.agent").withContext(ctx)
 
-	if len(cfg.Command) == 0 {
-		return nil, errors.New("acp command is required")
+	if cfg.Dial == nil {
+		return nil, errors.New("acp dial is required")
 	}
 	if cfg.InitializeTimeout < 0 {
 		return nil, errors.New("initialize timeout must not be negative")
@@ -262,21 +199,22 @@ func newAgent(ctx context.Context, cfg Config) (*Agent, error) {
 		return nil, fmt.Errorf("convert mcp servers: %w", err)
 	}
 	lifecycle, cancelLifecycle := context.WithCancel(ctx)
-	// One snapshot of the effective environment feeds both the subprocess and the
-	// owner identity, so they cannot disagree about which backend this is.
-	environment := effectiveEnvironment(cfg.Environment, cfg.WorkingDir)
 	clientConfig := ClientConfig{
-		Command: append([]string(nil), cfg.Command...), WorkingDir: cfg.WorkingDir,
-		Environment: cloneEnvironment(environment),
-		ClientName:  cfg.ClientName, ClientVersion: cfg.ClientVersion, Stderr: cfg.Stderr,
+		ClientName: cfg.ClientName, ClientVersion: cfg.ClientVersion,
 		PermissionHandler: protocolPermissionHandler(cfg.PermissionHandler), Logger: cfg.Logger,
 	}
 
 	a := &Agent{
-		lifecycle: lifecycle, processContext: ctx, protectAttachments: cfg.LazyInitialization || cfg.SetupTimeout > 0, cancelLifecycle: cancelLifecycle, clientConfig: clientConfig,
-		setupTimeout: cfg.SetupTimeout, initializeTimeout: cfg.InitializeTimeout, initializationGate: make(chan struct{}, 1),
+		lifecycle:                 lifecycle,
+		dial:                      cfg.Dial,
+		protectAttachments:        cfg.LazyInitialization || cfg.SetupTimeout > 0,
+		cancelLifecycle:           cancelLifecycle,
+		clientConfig:              clientConfig,
+		setupTimeout:              cfg.SetupTimeout,
+		initializeTimeout:         cfg.InitializeTimeout,
+		initializationGate:        make(chan struct{}, 1),
 		workingDir:                cfg.WorkingDir,
-		ownerKey:                  resolveOwnerKey(cfg.SessionOwner, cfg.Name, cfg.Command, environment, cfg.WorkingDir),
+		ownerKey:                  cfg.Name,
 		attachmentGeneration:      attachmentGeneration,
 		sessionConfig:             normalizeSessionConfigValues(cfg.SessionConfig),
 		reasoningEffort:           strings.TrimSpace(cfg.ReasoningEffort),
@@ -312,7 +250,7 @@ func newAgent(ctx context.Context, cfg Config) (*Agent, error) {
 	return a, nil
 }
 
-// Close shuts down the underlying ACP client process.
+// Close shuts down the underlying ACP client.
 func (a *Agent) Close() error {
 	if a.modelRegistry != nil {
 		a.modelRegistry.close()
@@ -377,24 +315,25 @@ func (a *Agent) ensureInitialized(ctx context.Context) (resultErr error) {
 	}
 
 	a.logSetupPhase(startup, ctx, l, phase, method, "admitted", started, a.initializeTimeout, nil)
-	phase, method, outcome, started = "process_launch", "", "attempted_unknown", time.Now()
-	// The startup operation may cancel a launching child, but a healthy child's
-	// lifetime must outlive the caller and its initialization deadline.
-	processContext, cancelProcess := context.WithCancel(a.processContext)
-	stopStartup := context.AfterFunc(startup, cancelProcess)
-	defer stopStartup()
-	client, err := NewClient(processContext, a.clientConfig)
+	phase, method, outcome, started = "dial", "", "attempted_unknown", time.Now()
+	stream, err := a.dial(startup)
 	if err != nil {
-		cancelProcess()
-		if cause := startup.Err(); cause != nil {
-			return fmt.Errorf("initialize acp client: %w", cause)
-		}
+		return fmt.Errorf("initialize acp client: %w", err)
+	}
+	if stream == nil {
+		return errors.New("initialize acp client: dial returned nil stream")
+	}
+	if cause := startup.Err(); cause != nil {
+		return errors.Join(cause, stream.Close())
+	}
+	client, err := NewClient(a.lifecycle, stream, a.clientConfig)
+	if err != nil {
+		_ = stream.Close()
 		return err
 	}
-	a.logSetupPhase(startup, ctx, l, phase, method, "process_started", started, a.initializeTimeout, nil)
+	stopStartup := context.AfterFunc(startup, func() { _ = client.Close() })
+	a.logSetupPhase(startup, ctx, l, phase, method, "connected", started, a.initializeTimeout, nil)
 	phase, method, outcome, started = "initialize", "initialize", "attempted_unknown", time.Now()
-	clientCancel := client.cancelProcess
-	client.cancelProcess = func() { clientCancel(); cancelProcess() }
 	resp, err := client.Initialize(startup)
 	stopStartup()
 	// Cancellation can race a successful response. Never publish that client.

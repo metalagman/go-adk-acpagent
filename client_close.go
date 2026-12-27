@@ -1,12 +1,11 @@
 package acpagent
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"strings"
-	"time"
+	"sync"
 )
 
 func closeClientAfterError(client *Client, err error, closeMsg string) error {
@@ -16,66 +15,28 @@ func closeClientAfterError(client *Client, err error, closeMsg string) error {
 	return err
 }
 
-// Close shuts down the owned ACP subprocess. It allows 200ms for graceful exit,
-// then kills the immediate child and waits up to 5s for cleanup. If cleanup
-// times out, the original reaper retains ownership until Wait completes.
+// Close closes the owned stream exactly once and unblocks pending operations.
 // Repeated and concurrent calls return the same result.
-func (c *Client) Close() error {
-	c.shutdownOnce.Do(func() { c.shutdownErr = c.closeProcess() })
+func (c *Client) Close() error { return c.shutdown(io.EOF) }
+
+func (c *Client) shutdown(cause error) error {
+	c.shutdownOnce.Do(func() {
+		c.closing.Store(true)
+		err := c.stream.Close()
+		c.failAll(cause)
+		c.shutdownErr = errors.Join(c.finalizeCloseErr(), err)
+	})
 	return c.shutdownErr
 }
 
-func (c *Client) closeProcess() error {
-	c.stateMu.Lock()
-	c.closing.Store(true)
-	c.stateMu.Unlock()
-	if c.cancelProcess != nil {
-		defer c.cancelProcess()
-	}
-	if err := c.stdin.Close(); err != nil && !isBenignStdinCloseErr(err) {
-		c.logger.Warn().Err(err).Msg("failed to close stdin")
-	}
+func (c *Client) watch(ctx context.Context) {
 	select {
+	case <-ctx.Done():
+		_ = c.Close()
+	case <-c.conn.Done():
+		_ = c.shutdown(c.calls.cause())
 	case <-c.closed:
-		return c.finalizeCloseErr()
-	case <-time.After(200 * time.Millisecond):
 	}
-	if c.cancelProcess != nil {
-		c.cancelProcess()
-	}
-	if c.cmd.Process != nil {
-		if err := c.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			c.logger.Warn().Err(err).Msg("failed to kill acp process")
-		}
-	}
-	select {
-	case <-c.closed:
-		return c.finalizeCloseErr()
-	case <-time.After(5 * time.Second):
-		return errors.New("acp client cleanup timeout: process wait did not finish within 5s after kill")
-	}
-}
-
-func (c *Client) waitLoop() {
-	err := c.cmd.Wait()
-	if err != nil {
-		if c.closing.Load() {
-			c.logger.Debug().Err(err).Msg("acp process exited during close")
-			c.failAll(io.EOF)
-			return
-		}
-		// If the context was cancelled, this is an expected termination.
-		if c.ctx.Err() != nil {
-			c.logger.Debug().Err(err).Msg("acp process exited due to context cancellation")
-			c.failAll(c.ctx.Err())
-			return
-		}
-		c.logger.Warn().Err(err).Msg("acp process exited with error")
-		c.failAll(fmt.Errorf("acp process exit: %w", err))
-		return
-	}
-	c.logger.Debug().Msg("acp process exited")
-	c.failAll(io.EOF)
 }
 
 func (c *Client) finalizeCloseErr() error {
@@ -85,6 +46,132 @@ func (c *Client) finalizeCloseErr() error {
 	return nil
 }
 
-func isBenignStdinCloseErr(err error) bool {
-	return errors.Is(err, os.ErrClosed) || strings.Contains(strings.ToLower(err.Error()), "file already closed")
+// The SDK can discard a queued response when its reader sees EOF. Track only
+// the requests that actually got a complete response. Waiting for all pending
+// RPCs here would deadlock calls that depend on EOF to report disconnect.
+type pendingCalls struct {
+	start    sync.Mutex
+	mu       sync.Mutex
+	starting *pendingCall
+	sent     map[string]*pendingCall
+	terminal error
+}
+
+type pendingCall struct {
+	id      string
+	replied bool
+	drained chan struct{}
+}
+
+func callRPC[Q, R any](c *Client, ctx context.Context, send func(context.Context, Q) (R, error), req Q) (R, error) {
+	p := &c.calls
+	// The SDK assigns the request id inside send. Serialize only until the
+	// request reaches the writer, before any potentially blocking I/O.
+	p.start.Lock()
+	p.mu.Lock()
+	if p.terminal != nil || c.closing.Load() {
+		p.mu.Unlock()
+		p.start.Unlock()
+		var zero R
+		return zero, ErrClientClosed
+	}
+	call := &pendingCall{}
+	p.starting = call
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.starting == call {
+			// The SDK rejected the request before writing it.
+			p.starting = nil
+			p.start.Unlock()
+			return
+		}
+		delete(p.sent, call.id)
+		if call.drained != nil {
+			close(call.drained)
+		}
+	}()
+	return send(ctx, req)
+}
+
+func (p *pendingCalls) request(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.starting == nil {
+		return
+	}
+	if p.sent == nil {
+		p.sent = make(map[string]*pendingCall)
+	}
+	p.starting.id = id
+	p.sent[id] = p.starting
+	p.starting = nil
+	p.start.Unlock()
+}
+
+func (p *pendingCalls) response(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if call := p.sent[id]; call != nil {
+		call.replied = true
+	}
+}
+
+func (p *pendingCalls) cause() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.terminal == nil {
+		return io.EOF
+	}
+	return p.terminal
+}
+
+type streamReader struct {
+	client   *Client
+	terminal error
+}
+
+func (r *streamReader) Read(buf []byte) (int, error) {
+	c := r.client
+	if r.terminal == nil {
+		n, err := c.stream.Read(buf)
+		r.terminal = err
+		// Let the scanner consume n>0 bytes, even when Read also reports EOF.
+		if n > 0 || err == nil {
+			return n, nil
+		}
+	}
+	p := &c.calls
+	p.mu.Lock()
+	p.terminal = r.terminal
+	var waiting []chan struct{}
+	for _, call := range p.sent {
+		if call.replied {
+			call.drained = make(chan struct{})
+			waiting = append(waiting, call.drained)
+		}
+	}
+	p.mu.Unlock()
+	for _, drained := range waiting {
+		select {
+		case <-drained:
+		case <-c.closed:
+			return 0, r.terminal
+		}
+	}
+	return 0, r.terminal
+}
+
+type streamWriter struct{ client *Client }
+
+func (w streamWriter) Write(buf []byte) (int, error) {
+	n, err := w.client.stream.Write(buf)
+	if err == nil && n != len(buf) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		go func() { _ = w.client.shutdown(err) }()
+	}
+	return n, err
 }

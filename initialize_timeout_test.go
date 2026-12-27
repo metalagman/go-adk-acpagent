@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/metalagman/go-adk-acpagent/v3/stdio"
 )
 
 func initializeConfig(t *testing.T, cfg Config, timeout time.Duration) Config {
@@ -33,8 +35,13 @@ func TestInitializeTimeoutCompatibility(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			for _, lazy := range []bool{false, true} {
-				cfg := initializeConfig(t, Config{Command: helperCommandWithEnv(t, map[string]string{"GO_INITIALIZE_DELAY": "200ms"}), LazyInitialization: lazy, SetupTimeout: tc.setup}, tc.initialize)
-				a, err := NewWithContext(t.Context(), cfg)
+				cfg := initializeConfig(t, Config{
+					Name:               testAgentName,
+					Dial:               stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_INITIALIZE_DELAY": "200ms"})}.Dial,
+					LazyInitialization: lazy,
+					SetupTimeout:       tc.setup,
+				}, tc.initialize)
+				a, err := New(t.Context(), cfg)
 				if err == nil {
 					defer closeTestCloser(t, a)
 					err = a.ensureInitialized(t.Context())
@@ -55,8 +62,12 @@ func TestInitializeTimeoutCompatibility(t *testing.T) {
 
 func TestInitializeTimeoutRejectsNegative(t *testing.T) {
 	for _, lazy := range []bool{false, true} {
-		cfg := initializeConfig(t, Config{Command: []string{"/does/not/exist"}, LazyInitialization: lazy}, -time.Second)
-		if a, err := NewWithContext(t.Context(), cfg); err == nil {
+		cfg := initializeConfig(t, Config{
+			Name:               testAgentName,
+			Dial:               stdio.Command{Args: []string{"/does/not/exist"}}.Dial,
+			LazyInitialization: lazy,
+		}, -time.Second)
+		if a, err := New(t.Context(), cfg); err == nil {
 			closeTestCloser(t, a)
 			t.Fatal("negative initialize timeout accepted")
 		} else if !strings.Contains(err.Error(), "initialize timeout") {
@@ -68,8 +79,13 @@ func TestInitializeTimeoutRejectsNegative(t *testing.T) {
 func TestInitializeLifetimeAndWarmReuse(t *testing.T) {
 	t.Parallel()
 	path := t.TempDir() + "/methods"
-	cfg := initializeConfig(t, Config{Command: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path}), LazyInitialization: true, SetupTimeout: 80 * time.Millisecond}, 200*time.Millisecond)
-	a, err := NewWithContext(t.Context(), cfg)
+	cfg := initializeConfig(t, Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path})}.Dial,
+		LazyInitialization: true,
+		SetupTimeout:       80 * time.Millisecond,
+	}, 200*time.Millisecond)
+	a, err := New(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,8 +117,12 @@ func TestInitializeLifetimeAndWarmReuse(t *testing.T) {
 
 func TestInitializeBudgetIncludesGate(t *testing.T) {
 	t.Parallel()
-	cfg := initializeConfig(t, Config{Command: []string{"/does/not/exist"}, LazyInitialization: true}, 80*time.Millisecond)
-	a, err := NewWithContext(t.Context(), cfg)
+	cfg := initializeConfig(t, Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: []string{"/does/not/exist"}}.Dial,
+		LazyInitialization: true,
+	}, 80*time.Millisecond)
+	a, err := New(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,8 +155,13 @@ func TestInitializeCancellationReapsChild(t *testing.T) {
 			}
 			life, cancelLife := context.WithCancel(t.Context())
 			defer cancelLife()
-			cfg := initializeConfig(t, Config{Command: helperCommandWithEnv(t, env), LazyInitialization: true, SetupTimeout: 10 * time.Second}, budget)
-			a, err := NewWithContext(life, cfg)
+			cfg := initializeConfig(t, Config{
+				Name:               testAgentName,
+				Dial:               stdio.Command{Args: helperCommandWithEnv(t, env)}.Dial,
+				LazyInitialization: true,
+				SetupTimeout:       10 * time.Second,
+			}, budget)
+			a, err := New(life, cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -221,9 +246,14 @@ func waitInitializeFile(t *testing.T, path, contains string) {
 func TestInitializeCancellationBeforePublish(t *testing.T) {
 	caller, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	cfg := Config{Command: helperCommand(t), LazyInitialization: true, InitializeTimeout: time.Second,
-		Logger: slog.New(slog.NewTextHandler(cancelInitializeWriter{cancel: cancel}, &slog.HandlerOptions{Level: slog.LevelDebug}))}
-	a, err := NewWithContext(t.Context(), cfg)
+	cfg := Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: helperCommand(t)}.Dial,
+		LazyInitialization: true,
+		InitializeTimeout:  time.Second,
+		Logger:             slog.New(slog.NewTextHandler(cancelInitializeWriter{cancel: cancel}, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}
+	a, err := New(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,10 +276,15 @@ func (w cancelInitializeWriter) Write(p []byte) (int, error) {
 }
 
 func TestInitializeQueuedCallerLifecycle(t *testing.T) {
-	cfg := Config{Command: []string{"/does/not/exist"}, LazyInitialization: true, InitializeTimeout: 60 * time.Second}
+	cfg := Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: []string{"/does/not/exist"}}.Dial,
+		LazyInitialization: true,
+		InitializeTimeout:  60 * time.Second,
+	}
 	life, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	a, err := NewWithContext(life, cfg)
+	a, err := New(life, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

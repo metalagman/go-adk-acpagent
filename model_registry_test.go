@@ -10,6 +10,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/metalagman/go-adk-acpagent/v3/stdio"
 	adkagent "google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/session"
@@ -279,7 +280,11 @@ func TestAgentCloseDoesNotWaitForADKSessionAdmission(t *testing.T) {
 }
 
 func TestAgentCloseFromPartialMessageCallbackDoesNotDeadlock(t *testing.T) {
-	agent, err := NewWithContext(t.Context(), Config{Command: helperCommand(t), WorkingDir: t.TempDir()})
+	agent, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
+		WorkingDir: t.TempDir(),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,8 +318,9 @@ func TestAgentCloseFromPermissionCallbackDoesNotDeadlock(t *testing.T) {
 	callbackReturned := make(chan error, 1)
 	var agent *Agent
 	var err error
-	agent, err = NewWithContext(t.Context(), Config{
-		Command:    helperCommand(t),
+	agent, err = New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
 		WorkingDir: t.TempDir(),
 		PermissionHandler: func(context.Context, PermissionRequest) (PermissionDecision, error) {
 			closeErr := agent.Close()
@@ -413,13 +419,14 @@ func TestInvalidDesiredDescriptorHasNoMutationOrDurableProjection(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			methodLog := t.TempDir() + "/methods.log"
 			desired := "model-a"
-			agent, err := NewWithContext(t.Context(), Config{
-				Command: helperCommandWithEnv(t, map[string]string{
+			agent, err := New(t.Context(), Config{
+				Name: testAgentName,
+				Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 					"GO_CURRENT_SESSION_MODEL": "model-a",
 					"GO_EXPECT_SESSION_MODEL":  "model-a",
 					"GO_METHOD_LOG":            methodLog,
 					flag:                       "1",
-				}),
+				})}.Dial,
 				WorkingDir:   t.TempDir(),
 				DesiredModel: &desired,
 			})
@@ -557,14 +564,15 @@ func TestDesiredModelLocalPreDispatchOutcomes(t *testing.T) {
 func TestDesiredModelUsesSemanticDescriptorBeforePrompt(t *testing.T) {
 	methodLog := t.TempDir() + "/methods.log"
 	desired := "model-b"
-	agent, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	agent, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_CURRENT_SESSION_MODEL": "model-a",
 			"GO_EXPECT_SESSION_MODEL":  desired,
 			"GO_EXPECT_CONFIG_ID":      "provider.model.choice",
 			"GO_SESSION_MODELS":        desired,
 			"GO_METHOD_LOG":            methodLog,
-		}),
+		})}.Dial,
 		WorkingDir:   t.TempDir(),
 		DesiredModel: &desired,
 	})
@@ -616,14 +624,15 @@ func TestDesiredModelUsesSemanticDescriptorBeforePrompt(t *testing.T) {
 func TestDesiredModelAmbiguityPreventsPromptAndRedactsTarget(t *testing.T) {
 	methodLog := t.TempDir() + "/methods.log"
 	desired := "secret-model-target"
-	agent, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	agent, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_CURRENT_SESSION_MODEL": "model-a",
 			"GO_EXPECT_SESSION_MODEL":  desired,
 			"GO_SESSION_MODELS":        desired,
 			"GO_FAIL_METHOD":           "session/set_config_option",
 			"GO_METHOD_LOG":            methodLog,
-		}),
+		})}.Dial,
 		WorkingDir:   t.TempDir(),
 		DesiredModel: &desired,
 	})
@@ -661,8 +670,9 @@ func TestDesiredModelAmbiguityPreventsPromptAndRedactsTarget(t *testing.T) {
 func TestMayHaveMutatedInitialDesiredRetriesInspectFirstWithoutSecondSet(t *testing.T) {
 	methodLog := t.TempDir() + "/methods.log"
 	desired := "model-b"
-	agent, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	agent, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_CURRENT_SESSION_MODEL":      "model-a",
 			"GO_EXPECT_SESSION_MODEL":       desired,
 			"GO_SESSION_MODELS":             desired,
@@ -670,7 +680,7 @@ func TestMayHaveMutatedInitialDesiredRetriesInspectFirstWithoutSecondSet(t *test
 			"GO_EXPECT_RESUME_SESSION_ID":   "session-1",
 			"GO_APPLY_FIRST_SET_THEN_ERROR": "1",
 			"GO_METHOD_LOG":                 methodLog,
-		}),
+		})}.Dial,
 		WorkingDir:   t.TempDir(),
 		DesiredModel: &desired,
 	})
@@ -736,8 +746,9 @@ func TestDesiredModelBoundedFailureMatrix(t *testing.T) {
 			for key, value := range tc.env {
 				env[key] = value
 			}
-			agent, err := NewWithContext(t.Context(), Config{
-				Command:      helperCommandWithEnv(t, env),
+			agent, err := New(t.Context(), Config{
+				Name:         testAgentName,
+				Dial:         stdio.Command{Args: helperCommandWithEnv(t, env)}.Dial,
 				WorkingDir:   t.TempDir(),
 				DesiredModel: &desired,
 			})
@@ -856,10 +867,10 @@ func TestDesiredModelExistingAttachmentUnavailablePreventsPrompt(t *testing.T) {
 	workingDir := t.TempDir()
 	methodLog := t.TempDir() + "/methods.log"
 	service := session.InMemoryService()
-	first, err := NewWithContext(t.Context(), Config{
-		Command:      helperCommandWithEnv(t, map[string]string{"GO_CURRENT_SESSION_MODEL": "model-a", "GO_EXPECT_SESSION_MODEL": "model-a"}),
-		WorkingDir:   workingDir,
-		SessionOwner: "stable-owner",
+	first, err := New(t.Context(), Config{
+		Dial:       stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_CURRENT_SESSION_MODEL": "model-a", "GO_EXPECT_SESSION_MODEL": "model-a"})}.Dial,
+		WorkingDir: workingDir,
+		Name:       "stable-owner",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -868,8 +879,8 @@ func TestDesiredModelExistingAttachmentUnavailablePreventsPrompt(t *testing.T) {
 	closeTestCloser(t, first)
 
 	desired := "model-b"
-	second, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	second, err := New(t.Context(), Config{
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_CURRENT_SESSION_MODEL":    "model-a",
 			"GO_EXPECT_SESSION_MODEL":     desired,
 			"GO_SESSION_MODELS":           desired,
@@ -877,9 +888,9 @@ func TestDesiredModelExistingAttachmentUnavailablePreventsPrompt(t *testing.T) {
 			"GO_EXPECT_RESUME_SESSION_ID": "session-1",
 			"GO_FAIL_METHOD":              "session/resume",
 			"GO_METHOD_LOG":               methodLog,
-		}),
+		})}.Dial,
 		WorkingDir:   workingDir,
-		SessionOwner: "stable-owner",
+		Name:         "stable-owner",
 		DesiredModel: &desired,
 	})
 	if err != nil {
@@ -932,15 +943,16 @@ func TestDesiredModelExistingAttachmentUnavailablePreventsPrompt(t *testing.T) {
 
 func TestLiveDesiredModelReusesExactObservationAcrossPromptsWithoutResume(t *testing.T) {
 	methodLog := t.TempDir() + "/methods.log"
-	agent, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	agent, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_CURRENT_SESSION_MODEL": "model-a",
 			"GO_EXPECT_SESSION_MODEL":  "model-b",
 			"GO_SESSION_MODELS":        "model-b",
 			"GO_EXPECT_PROMPTS":        expectedPromptsJSON(t, "hello", "second", "third"),
 			"GO_FAIL_IF_RESUME_CALLED": "1",
 			"GO_METHOD_LOG":            methodLog,
-		}),
+		})}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {
@@ -980,15 +992,16 @@ func TestLiveDesiredModelReusesExactObservationAcrossPromptsWithoutResume(t *tes
 func TestConstructionDesiredModelReusesExactObservationAcrossPromptsWithoutResume(t *testing.T) {
 	methodLog := t.TempDir() + "/methods.log"
 	desired := "model-b"
-	agent, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	agent, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_CURRENT_SESSION_MODEL": "model-a",
 			"GO_EXPECT_SESSION_MODEL":  desired,
 			"GO_SESSION_MODELS":        desired,
 			"GO_EXPECT_PROMPTS":        expectedPromptsJSON(t, "first", "second"),
 			"GO_FAIL_IF_RESUME_CALLED": "1",
 			"GO_METHOD_LOG":            methodLog,
-		}),
+		})}.Dial,
 		WorkingDir:   t.TempDir(),
 		DesiredModel: &desired,
 	})
@@ -1025,8 +1038,9 @@ func TestConstructionDesiredModelReusesExactObservationAcrossPromptsWithoutResum
 
 func TestDesiredModelWrongExactObservationRemainsUnavailableWithoutResume(t *testing.T) {
 	desired := "model-b"
-	agent, err := NewWithContext(t.Context(), Config{
-		Command:      helperCommandWithEnv(t, map[string]string{"GO_CURRENT_SESSION_MODEL": "model-a"}),
+	agent, err := New(t.Context(), Config{
+		Name:         testAgentName,
+		Dial:         stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_CURRENT_SESSION_MODEL": "model-a"})}.Dial,
 		WorkingDir:   t.TempDir(),
 		DesiredModel: &desired,
 	})
@@ -1067,19 +1081,23 @@ func TestClosedRegistryRejectsInternalSessionEntryPoints(t *testing.T) {
 
 func TestDesiredModelBlankRejectedBeforeProcessStart(t *testing.T) {
 	blank := "  "
-	_, err := NewWithContext(t.Context(), Config{Command: []string{"does-not-exist"}, DesiredModel: &blank})
+	_, err := New(t.Context(), Config{
+		Name:         testAgentName,
+		Dial:         stdio.Command{Args: []string{"does-not-exist"}}.Dial,
+		DesiredModel: &blank,
+	})
 	if err == nil || err.Error() != "desired model must not be blank" {
-		t.Fatalf("NewWithContext error = %v", err)
+		t.Fatalf("New error = %v", err)
 	}
 }
 
 func TestDesiredModelReconstructedAfterProductRestart(t *testing.T) {
 	workingDir := t.TempDir()
 	service := session.InMemoryService()
-	first, err := NewWithContext(t.Context(), Config{
-		Command:      helperCommandWithEnv(t, map[string]string{"GO_CURRENT_SESSION_MODEL": "model-a", "GO_EXPECT_SESSION_MODEL": "model-a"}),
-		WorkingDir:   workingDir,
-		SessionOwner: "stable-owner",
+	first, err := New(t.Context(), Config{
+		Dial:       stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_CURRENT_SESSION_MODEL": "model-a", "GO_EXPECT_SESSION_MODEL": "model-a"})}.Dial,
+		WorkingDir: workingDir,
+		Name:       "stable-owner",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1089,17 +1107,17 @@ func TestDesiredModelReconstructedAfterProductRestart(t *testing.T) {
 
 	methodLog := t.TempDir() + "/methods.log"
 	desired := "model-b"
-	second, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	second, err := New(t.Context(), Config{
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_CURRENT_SESSION_MODEL":    "model-a",
 			"GO_EXPECT_SESSION_MODEL":     desired,
 			"GO_SESSION_MODELS":           desired,
 			"GO_SUPPORT_SESSION_RESUME":   "1",
 			"GO_EXPECT_RESUME_SESSION_ID": "session-1",
 			"GO_METHOD_LOG":               methodLog,
-		}),
+		})}.Dial,
 		WorkingDir:   workingDir,
-		SessionOwner: "stable-owner",
+		Name:         "stable-owner",
 		DesiredModel: &desired,
 	})
 	if err != nil {
@@ -1130,8 +1148,9 @@ func TestDesiredModelReconstructedAfterProductRestart(t *testing.T) {
 
 func TestConfirmedLiveDesiredSurvivesSessionNotFoundRecovery(t *testing.T) {
 	methodLog := t.TempDir() + "/methods.log"
-	agent, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	agent, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_CURRENT_SESSION_MODEL":           "model-a",
 			"GO_EXPECT_SESSION_MODEL":            "model-b",
 			"GO_SESSION_MODELS":                  "model-b",
@@ -1140,7 +1159,7 @@ func TestConfirmedLiveDesiredSurvivesSessionNotFoundRecovery(t *testing.T) {
 			"GO_FAIL_RESUME_ENTITY_NOT_FOUND_AT": "1",
 			"GO_FAIL_PROMPT_ENTITY_NOT_FOUND_AT": "2",
 			"GO_METHOD_LOG":                      methodLog,
-		}),
+		})}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {
@@ -1172,8 +1191,9 @@ func TestConfirmedLiveDesiredSurvivesSessionNotFoundRecovery(t *testing.T) {
 }
 
 func TestSessionNotFoundInvalidatesAttachmentBeforeFailedFallback(t *testing.T) {
-	agent, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	agent, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_CURRENT_SESSION_MODEL":           "model-a",
 			"GO_EXPECT_SESSION_MODEL":            "model-b",
 			"GO_SESSION_MODELS":                  "model-b",
@@ -1182,7 +1202,7 @@ func TestSessionNotFoundInvalidatesAttachmentBeforeFailedFallback(t *testing.T) 
 			"GO_FAIL_RESUME_ENTITY_NOT_FOUND_AT": "1",
 			"GO_FAIL_PROMPT_ENTITY_NOT_FOUND_AT": "2",
 			"GO_FAIL_SESSION_NEW_AT":             "2",
-		}),
+		})}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/metalagman/go-adk-acpagent/v3/stdio"
 	adkagent "google.golang.org/adk/v2/agent"
 	runnerpkg "google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/session"
@@ -130,10 +131,10 @@ func TestCodexACPIntegration_AgentRun(t *testing.T) {
 	workingDir := requireCodexEnvironment(t)
 
 	var stderr bytes.Buffer
-	agentWithCodex, err := NewWithContext(t.Context(), Config{
-		Command:    codexACPCommand(),
+	agentWithCodex, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: codexACPCommand(), Dir: workingDir, Stderr: &stderr}.Dial,
 		WorkingDir: workingDir,
-		Stderr:     &stderr,
 	})
 	if err != nil {
 		maybeSkipCodexIntegration(t, err, stderr.String())
@@ -197,10 +198,10 @@ func TestCodexACPIntegration_AgentRunWithImage(t *testing.T) {
 	workingDir := requireCodexEnvironment(t)
 
 	var stderr bytes.Buffer
-	agentWithCodex, err := NewWithContext(t.Context(), Config{
-		Command:    codexACPCommand(),
+	agentWithCodex, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: codexACPCommand(), Dir: workingDir, Stderr: &stderr}.Dial,
 		WorkingDir: workingDir,
-		Stderr:     &stderr,
 	})
 	if err != nil {
 		maybeSkipCodexIntegration(t, err, stderr.String())
@@ -269,7 +270,7 @@ func newCodexACPClient(t *testing.T, workingDir string) (*Client, *bytes.Buffer)
 	t.Helper()
 
 	var stderr bytes.Buffer
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command:    codexACPCommand(),
 		WorkingDir: workingDir,
 		Stderr:     &stderr,
