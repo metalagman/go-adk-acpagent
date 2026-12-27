@@ -11,7 +11,8 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/go-cmp/cmp"
-	"github.com/metalagman/go-adk-acpagent/v2/acperror"
+	"github.com/metalagman/go-adk-acpagent/v3/acperror"
+	"github.com/metalagman/go-adk-acpagent/v3/stdio"
 )
 
 func TestMapACPAgentMessageChunkCopiesProviderErrorMetadata(t *testing.T) {
@@ -49,7 +50,7 @@ func TestMapACPAgentMessageChunkCopiesProviderErrorMetadata(t *testing.T) {
 }
 
 func TestClientPromptReceivesUpdates(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommand(t),
 	})
 	if err != nil {
@@ -96,7 +97,7 @@ func TestClientPromptReceivesUpdates(t *testing.T) {
 
 func TestClientPromptOmitsPayloadAtTrace(t *testing.T) {
 	var logBuf testLogBuffer
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommand(t),
 		Logger:  testSlogLogger(&logBuf, levelTrace),
 	})
@@ -147,7 +148,7 @@ func TestLoggerPassesCallerContextToHandler(t *testing.T) {
 }
 
 func TestClientCreateSessionSetsConfigValue(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_EXPECT_SESSION_MODEL":  "openai/gpt-5.4",
 			"GO_CURRENT_SESSION_MODEL": "openai/gpt-5.3",
@@ -171,7 +172,7 @@ func TestClientCreateSessionSetsConfigValue(t *testing.T) {
 }
 
 func TestClientCreateSessionSkipsMatchingConfigValue(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_DISABLE_SET_CONFIG_OPTION": "1",
 			"GO_EXPECT_SESSION_MODEL":      "openai/gpt-5.4",
@@ -191,7 +192,7 @@ func TestClientCreateSessionSkipsMatchingConfigValue(t *testing.T) {
 }
 
 func TestClientApplyRequiredSessionConfigReturnsConfirmedPartialState(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_CURRENT_SESSION_MODEL": "old-model",
 			"GO_EXPECT_SESSION_MODEL":  "new-model",
@@ -227,7 +228,7 @@ func TestClientApplyRequiredSessionConfigReturnsConfirmedPartialState(t *testing
 
 func TestClientCreateSessionWarnsOnSetConfigOptionUnsupported(t *testing.T) {
 	var logBuf testLogBuffer
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_DISABLE_SET_CONFIG_OPTION": "1",
 			"GO_EXPECT_SESSION_MODEL":      "openai/gpt-5.4",
@@ -253,7 +254,7 @@ func TestClientCreateSessionWarnsOnSetConfigOptionUnsupported(t *testing.T) {
 
 func TestClientCreateSessionWarnsOnUnavailableConfigOption(t *testing.T) {
 	var logBuf testLogBuffer
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommand(t),
 		Logger:  testSlogLogger(&logBuf, slog.LevelWarn),
 	})
@@ -274,7 +275,7 @@ func TestClientCreateSessionWarnsOnUnavailableConfigOption(t *testing.T) {
 }
 
 func TestClientCreateSessionFailsOnSetConfigOptionRequestError(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_EXPECT_SESSION_MODEL": "different/model",
 		}),
@@ -294,7 +295,7 @@ func TestClientCreateSessionFailsOnSetConfigOptionRequestError(t *testing.T) {
 }
 
 func TestClientCreateSessionUsesCustomConfigID(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_EXPECT_CONFIG_ID":     "provider.model",
 			"GO_EXPECT_SESSION_MODEL": "openai/gpt-5.4",
@@ -318,7 +319,7 @@ func TestClientCreateSessionUsesCustomConfigID(t *testing.T) {
 }
 
 func TestClientCreateSessionSetsMode(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_EXPECT_SESSION_MODE": "code",
 		}),
@@ -341,7 +342,7 @@ func TestClientCreateSessionSetsMode(t *testing.T) {
 }
 
 func TestClientCreateSessionSetsModeConfigOption(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_ADVERTISE_MODE_CONFIG_OPTION": "1",
 			"GO_EXPECT_SESSION_MODE":          "code",
@@ -365,7 +366,7 @@ func TestClientCreateSessionSetsModeConfigOption(t *testing.T) {
 }
 
 func TestClientCreateSessionSetsBooleanConfigOption(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_EXPECT_BOOLEAN_CONFIG_ID":    "fast_mode",
 			"GO_EXPECT_BOOLEAN_CONFIG_VALUE": "false",
@@ -390,7 +391,7 @@ func TestClientCreateSessionSetsBooleanConfigOption(t *testing.T) {
 
 func TestClientCreateSessionIgnoresSetModeUnsupported(t *testing.T) {
 	var logBuf testLogBuffer
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_DISABLE_SET_MODE":     "1",
 			"GO_EXPECT_SESSION_MODE":  "code",
@@ -419,7 +420,7 @@ func TestClientCreateSessionIgnoresSetModeUnsupported(t *testing.T) {
 }
 
 func TestClientCreateSessionFailsOnSetModeRequestError(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_EXPECT_SESSION_MODE": "different-mode",
 		}),
@@ -554,57 +555,57 @@ func TestIsACPSessionAlreadyExistsError(t *testing.T) {
 func TestAgentNewValidationAndDefaults(t *testing.T) {
 	t.Parallel()
 
-	if _, err := New(Config{}); err == nil || !strings.Contains(err.Error(), "acp command is required") {
-		t.Fatalf("New(empty command) error = %v, want command required", err)
+	if _, err := New(t.Context(), Config{Name: testAgentName}); err == nil || !strings.Contains(err.Error(), "dial is required") {
+		t.Fatalf("New(empty Dial) error = %v, want dial required", err)
 	}
 
-	a, err := New(Config{
-		Command:    helperCommand(t),
+	a, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("New(defaults) error = %v", err)
 	}
 	defer closeTestCloser(t, a)
-	if a.Name() != defaultAgentName {
-		t.Fatalf("Name() = %q, want %q", a.Name(), defaultAgentName)
+	if a.Name() != testAgentName {
+		t.Fatalf("Name() = %q, want %q", a.Name(), testAgentName)
 	}
 	if a.Description() != defaultAgentDescription {
 		t.Fatalf("Description() = %q, want %q", a.Description(), defaultAgentDescription)
 	}
 
-	if _, err := New(Config{
-		Command:    []string{"sh", "-c", "exit 1"},
+	if _, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: []string{"sh", "-c", "exit 1"}}.Dial,
 		WorkingDir: t.TempDir(),
 	}); err == nil || !strings.Contains(err.Error(), "initialize acp client") {
 		t.Fatalf("New(init failure) error = %v, want initialize error", err)
 	}
 }
 
-func TestNewWithContext(t *testing.T) {
+func TestNewContext(t *testing.T) {
 	t.Parallel()
 
 	var nilContext context.Context
-	if _, err := NewWithContext(nilContext, Config{}); err == nil || !strings.Contains(err.Error(), "context is required") {
-		t.Fatalf("NewWithContext(nil, Config{}) error = %v, want context required", err)
+	if _, err := New(nilContext, Config{}); err == nil || !strings.Contains(err.Error(), "context is required") {
+		t.Fatalf("New(nil, Config{}) error = %v, want context required", err)
 	}
 
-	legacyCtx, cancel := context.WithCancel(t.Context())
-	cancel()
-	a, err := NewWithContext(t.Context(), Config{
-		Context:    legacyCtx,
-		Command:    helperCommand(t),
+	a, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {
-		t.Fatalf("NewWithContext() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
 	defer closeTestCloser(t, a)
 }
 
 func TestClientSuppressesPeerDisconnectInfoByDefault(t *testing.T) {
 	var stderr bytes.Buffer
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommand(t),
 		Stderr:  &stderr,
 	})
@@ -660,7 +661,7 @@ func TestClientCloseSuppressesExpectedProcessExitWarnings(t *testing.T) {
 	var logBuf testLogBuffer
 	logger := testSlogLogger(&logBuf, slog.LevelDebug)
 
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommand(t),
 		Stderr:  io.Discard,
 		Logger:  logger,
@@ -693,7 +694,7 @@ func TestClientCloseSuppressesExpectedProcessExitWarnings(t *testing.T) {
 }
 
 func TestClientHandlesPermissionRequest(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommand(t),
 		PermissionHandler: func(_ context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 			return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(req.Options[0].OptionId)}, nil
@@ -737,7 +738,7 @@ func TestClientHandlesPermissionRequest(t *testing.T) {
 }
 
 func TestClientInitializeUsesDefaultIdentity(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_EXPECT_CLIENT_NAME":    "runtime-acpagent",
 			"GO_EXPECT_CLIENT_VERSION": "dev",
@@ -754,7 +755,7 @@ func TestClientInitializeUsesDefaultIdentity(t *testing.T) {
 }
 
 func TestClientInitializeUsesConfiguredIdentity(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_EXPECT_CLIENT_NAME":    "custom-acp-client",
 			"GO_EXPECT_CLIENT_VERSION": "1.2.3",
@@ -773,7 +774,7 @@ func TestClientInitializeUsesConfiguredIdentity(t *testing.T) {
 }
 
 func TestClientAuthenticateRoundTrip(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{"GO_EXPECT_AUTH_METHOD": "oauth"}),
 	})
 	if err != nil {
@@ -787,7 +788,7 @@ func TestClientAuthenticateRoundTrip(t *testing.T) {
 }
 
 func TestClientAuthenticateReturnsRPCError(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{"GO_FAIL_AUTHENTICATE": "1"}),
 	})
 	if err != nil {
@@ -800,28 +801,13 @@ func TestClientAuthenticateReturnsRPCError(t *testing.T) {
 	}
 }
 
-func TestNewClientDefaultsNilContext(t *testing.T) {
-	var ctx context.Context
-	client, err := NewClient(ctx, ClientConfig{
-		Command: helperCommand(t),
-	})
-	if err != nil {
-		t.Fatalf("NewClient(nil, cfg) error = %v", err)
-	}
-	defer closeTestCloser(t, client)
-
-	if _, err := client.Initialize(t.Context()); err != nil {
-		t.Fatalf("Initialize() error = %v", err)
-	}
-}
-
 func TestClientPromptAllowsConcurrentDifferentSessions(t *testing.T) {
 	const (
 		wantSession1 = testSessionOneOne
 		wantSession2 = testSessionTwoTwo
 	)
 
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommand(t),
 	})
 	if err != nil {
@@ -863,7 +849,7 @@ func TestClientPromptAllowsConcurrentDifferentSessions(t *testing.T) {
 func TestClientLoadSessionWithMetaRoundTrip(t *testing.T) {
 	cwd := t.TempDir()
 	expectedMeta := `{"provider":"test"}`
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_SUPPORT_LOAD_SESSION":    "1",
 			"GO_EXPECT_LOAD_SESSION_ID":  "session-1",
@@ -888,7 +874,7 @@ func TestClientLoadSessionWithMetaRoundTrip(t *testing.T) {
 }
 
 func TestClientLoadSessionWithMetaReturnsRPCError(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{"GO_FAIL_LOAD_ENTITY_NOT_FOUND": "1"}),
 	})
 	if err != nil {
@@ -904,7 +890,7 @@ func TestClientLoadSessionWithMetaReturnsRPCError(t *testing.T) {
 func TestClientPromptRejectsConcurrentSameSession(t *testing.T) {
 	const wantSession1 = testSessionOneOne
 
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommand(t),
 	})
 	if err != nil {
@@ -936,7 +922,7 @@ func TestClientPromptRejectsConcurrentSameSession(t *testing.T) {
 }
 
 func TestClientPromptValidatesInputs(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommand(t),
 	})
 	if err != nil {

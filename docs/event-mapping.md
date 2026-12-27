@@ -98,8 +98,10 @@ map[string]any{
 The final `TurnComplete` event repeats the latest plan snapshot so ADK session
 state stores the final value.
 
-ACP `config_option_update` updates persist the provider's current ACP session
-config values under `SessionStateKey.config_values`. ACP
+ACP `config_option_update` events persist non-model session configuration
+under `SessionStateKey` (`acp_session_v3`) in `config_values`. The adapter
+stamps the binding with `Config.Name` and retains parked sessions. See
+[Session state](session-state.md) for the upgrade and ownership rules. ACP
 `current_mode_update` persists the current mode as
 `SessionConfigValue{ID: "mode"}`. These updates are partial ADK events with
 state deltas and no content.
@@ -155,7 +157,7 @@ must not be interpreted as permission to switch provider members.
 The first internal attachment deadline can produce this final only after a
 protected creation call was entered while the invocation and lifecycle remain
 live. Later invocations, including a reconstructed Agent with retained state,
-return the same failed final without launching or attaching again. Caller
+return the same failed final without dialing or attaching again. Caller
 cancellation, an earlier caller deadline, or lifecycle shutdown remains an
 iterator context error with its original cause and never becomes a handled
 final. Unrelated initialization, known-ID configuration and transient prompt

@@ -1,9 +1,10 @@
-module github.com/metalagman/go-adk-acpagent/v2
+module github.com/metalagman/go-adk-acpagent/v3
 
 go 1.26.12
 
 require (
 	github.com/coder/acp-go-sdk v0.13.5
+	github.com/coder/websocket v1.8.17
 	github.com/google/go-cmp v0.7.0
 	github.com/modelcontextprotocol/go-sdk v1.7.0
 	google.golang.org/adk/v2 v2.4.0

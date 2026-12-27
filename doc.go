@@ -1,10 +1,10 @@
 // Package acpagent provides a Google ADK agent implementation backed by an
 // Agent Client Protocol (ACP) coding agent.
 //
-// The package starts an ACP-compatible coding-agent subprocess, talks to it as
-// an ACP client over stdio, and maps each ADK session to a remote ACP session.
-// By default, ACP session creation uses [Config.WorkingDir] as the ACP session
-// cwd.
+// [New] opens one connection through [Config.Dial]. Use stdio.Command.Dial,
+// remote.Endpoint.DialWebSocket, remote.Endpoint.DialHTTP or a custom [DialFunc].
+// [NewClient] accepts an already-open stream for direct protocol operations.
+// Supply an absolute [Config.WorkingDir] on the agent host or set [CWDStateKey].
 //
 // # Per-session overrides via ADK state
 //
@@ -36,16 +36,11 @@
 //   - As soon as the adapter binds a remote ACP session, it stores the
 //     canonical ACP session ID in the live ADK session state under
 //     `state[SessionStateKey]`.
-//   - The adapter records its identity, its name plus a fingerprint of the
-//     command, environment and working directory that start its backend, under `state[SessionStateKey].owner` (or
-//     [Config.SessionOwner] when set) and only resumes a session id it created. When several agents share one ADK
-//     session, for example in a failover pool, the id and config values of
-//     another agent are never used: the sessions of other agents are kept under
-//     `state[SessionStateKey].parked`, keyed by agent name, and an agent that takes
-//     over again resumes the one parked for it, unless the session was reset
-//     (an empty `session_id`). At most eight parked sessions are kept, the oldest
-//     are dropped. A state without `owner` belongs to the current agent. `meta`
-//     stays shared.
+//   - The required [Config.Name] identifies this backend within an ADK session.
+//     Use a distinct stable name for each incompatible profile. The adapter
+//     saves up to eight parked sessions by name. Resetting the active session
+//     ID prevents reuse of parked sessions. V3 never resumes an unowned ID
+//     or reads the v2 acp_session key. ADK history remains available.
 //   - If `state[SessionStateKey].session_id` is absent, the package creates a
 //     new ACP session.
 //   - For newly created ACP sessions, resolved startup instructions are passed
@@ -67,7 +62,7 @@
 // non-object `state[SessionStateKey]`, non-object `state[SessionStateKey].meta`,
 // non-string `state[SessionStateKey].session_id`,
 // invalid `state[SessionStateKey].config_values`,
-// or a cwd that is not a valid existing directory) cause invocation failure
+// or a blank cwd) cause invocation failure
 // before ACP session creation.
 //
 // # ACP plan updates

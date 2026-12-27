@@ -2,17 +2,37 @@
 
 ## ACP Process Fails To Start
 
-Check `Config.Command` and `Config.WorkingDir`. The command is executed exactly
-as an argv array; shell parsing is not applied.
+Check `stdio.Command.Args`, `Dir`, and `Env`. The executable receives
+its arguments directly without shell parsing. `Config.WorkingDir` controls
+the ACP session path. It is independent of the local startup directory.
 
-For local debugging, route provider stderr to the terminal:
+For local debugging, route provider stderr to the terminal.
 
 ```go
-Stderr: os.Stderr,
+cmd := stdio.Command{Args: []string{"opencode", "acp"}, Stderr: os.Stderr}
 ```
 
 For production services, route stderr to your application log pipeline or use
 `io.Discard` if provider stderr is too noisy.
+
+## Remote Connection Fails
+
+Use the complete ACP endpoint URL. The adapter does not follow redirects
+or switch between transports automatically. Check the [transport
+configuration](transports.md) for these requirements.
+
+- For 401 or 403, check the `RoundTripper` on `remote.Endpoint.Client`.
+  It supplies authorization for HTTP requests and WebSocket Upgrade.
+- For WebSocket, the proxy must preserve the Upgrade and the
+  `Acp-Connection-Id` response header. A custom transport must preserve
+  the writable response body after status 101.
+- For Streamable HTTP, verify HTTP/2 and long-lived SSE support. A nonzero
+  `http.Client.Timeout` limits the entire event stream. Use a dedicated
+  client with zero timeout for long-lived reads and bound initialization
+  with `Config.InitializeTimeout`.
+
+A dropped connection can leave a prompt's outcome uncertain. Check the
+agent's state before retrying.
 
 ## JSON-RPC Stream Looks Corrupted
 
@@ -91,7 +111,7 @@ creation, or history deletion. Caller/lifecycle cancellation remains a context
 error rather than this handled failed final.
 
 Structural `acp setup phase completed` records distinguish initialization gate
-wait, process launch, initialize, attachment preflight/pending intent,
+wait, dial, initialize, attachment preflight/pending intent,
 `session/new`, `session/resume` and post-attachment configuration. Fields include
 `phase`, `method`, `elapsed_ms`, `configured_budget_ms`, `effective_budget_ms`,
 `cause_class` and `outcome`. Effective budget is the remaining original deadline
@@ -103,9 +123,9 @@ internal setup deadline when classifying the current result.
 acceptance. `pending_cleared` describes the adapter's recorded protection state,
 not proven remote rejection. The SDK converts several transport and peer errors
 to the same request-error form; diagnostics do not infer provenance from error
-strings. Raw causes remain in error chains, not phase log fields. Startup argv,
-environment, cwd, prompt, metadata and capability URLs are omitted from these
-records. Provider stderr remains separately controlled by the host.
+strings. Remote transport errors omit sensitive network details. Phase records
+omit startup arguments, environment, cwd, prompt, metadata and capability
+URLs. Provider stderr remains separately controlled by the host.
 
 These records improve evidence for a future incident; they do not identify the
 cause of an earlier timeout. Keep initialize and attachment budgets distinct,

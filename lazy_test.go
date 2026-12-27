@@ -10,45 +10,21 @@ import (
 	"testing"
 	"time"
 
-	"github.com/metalagman/go-adk-acpagent/v2/acperror"
+	"github.com/metalagman/go-adk-acpagent/v3/acperror"
+	"github.com/metalagman/go-adk-acpagent/v3/stdio"
 	"google.golang.org/adk/v2/agent"
 	runnerpkg "google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 )
 
-func TestLazyAgentPreservesConfiguredEnvironment(t *testing.T) {
-	environment := []string{"ACPAGENT_EXACT=value"}
-	a, err := NewWithContext(t.Context(), Config{
-		Command:            []string{"/does/not/exist"},
-		Environment:        environment,
-		LazyInitialization: true,
-	})
-	if err != nil {
-		t.Fatalf("NewWithContext() error = %v", err)
-	}
-	defer closeTestCloser(t, a)
-	environment[0] = "ACPAGENT_EXACT=mutated"
-	if got := a.clientConfig.Environment; len(got) != 1 || got[0] != "ACPAGENT_EXACT=value" {
-		t.Fatalf("client environment = %q, want copied original", got)
-	}
-
-	emptyAgent, err := NewWithContext(t.Context(), Config{
-		Command:            []string{"/does/not/exist"},
-		Environment:        []string{},
-		LazyInitialization: true,
-	})
-	if err != nil {
-		t.Fatalf("NewWithContext(empty environment) error = %v", err)
-	}
-	defer closeTestCloser(t, emptyAgent)
-	if emptyAgent.clientConfig.Environment == nil {
-		t.Fatal("client environment = nil, want explicit empty slice")
-	}
-}
-
 func TestLazyConstructorDefersProcessLaunch(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{Command: []string{"/does/not/exist"}, LazyInitialization: true, SetupTimeout: time.Second})
+	a, err := New(t.Context(), Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: []string{"/does/not/exist"}}.Dial,
+		LazyInitialization: true,
+		SetupTimeout:       time.Second,
+	})
 	if err != nil {
 		t.Fatalf("local constructor: %v", err)
 	}
@@ -59,7 +35,12 @@ func TestLazyConstructorDefersProcessLaunch(t *testing.T) {
 }
 
 func TestLazyInitializationRequestDoesNotOwnProcess(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{Command: helperCommand(t), LazyInitialization: true, SetupTimeout: time.Second})
+	a, err := New(t.Context(), Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: helperCommand(t)}.Dial,
+		LazyInitialization: true,
+		SetupTimeout:       time.Second,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +56,12 @@ func TestLazyInitializationRequestDoesNotOwnProcess(t *testing.T) {
 }
 
 func TestLazyInitializeTimeoutReapsAndAllowsLaterAttempt(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{Command: helperCommandWithEnv(t, map[string]string{"GO_HANG_METHOD": "initialize"}), LazyInitialization: true, SetupTimeout: 50 * time.Millisecond})
+	a, err := New(t.Context(), Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_HANG_METHOD": "initialize"})}.Dial,
+		LazyInitialization: true,
+		SetupTimeout:       50 * time.Millisecond,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +78,14 @@ func TestLazyInitializeTimeoutReapsAndAllowsLaterAttempt(t *testing.T) {
 }
 
 func TestLazyNewTimeoutPreventsDuplicateAttachment(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{Command: helperCommandWithEnv(t, map[string]string{"GO_HANG_METHOD": "session/new"}), WorkingDir: t.TempDir(), LazyInitialization: true, SetupTimeout: 100 * time.Millisecond, InitializeTimeout: 60 * time.Second})
+	a, err := New(t.Context(), Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_HANG_METHOD": "session/new"})}.Dial,
+		WorkingDir:         t.TempDir(),
+		LazyInitialization: true,
+		SetupTimeout:       100 * time.Millisecond,
+		InitializeTimeout:  60 * time.Second,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +119,14 @@ func TestLazyNewTimeoutPreventsDuplicateAttachment(t *testing.T) {
 
 func TestLazySlowFirstInvocationAttachesWithoutIdleRetry(t *testing.T) {
 	path := t.TempDir() + "/methods"
-	a, err := NewWithContext(t.Context(), Config{Command: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path, "GO_PID_LOG": path + ".pid", "GO_INITIALIZE_DELAY": "11s"}), WorkingDir: t.TempDir(), LazyInitialization: true, SetupTimeout: 10 * time.Second, InitializeTimeout: 60 * time.Second})
+	a, err := New(t.Context(), Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path, "GO_PID_LOG": path + ".pid", "GO_INITIALIZE_DELAY": "11s"})}.Dial,
+		WorkingDir:         t.TempDir(),
+		LazyInitialization: true,
+		SetupTimeout:       10 * time.Second,
+		InitializeTimeout:  60 * time.Second,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,14 @@ func TestLazyResumeTimeoutPreservesKnownID(t *testing.T) {
 			} else {
 				env["GO_FAIL_METHOD"] = method
 			}
-			a, err := NewWithContext(t.Context(), Config{Command: helperCommandWithEnv(t, env), WorkingDir: t.TempDir(), LazyInitialization: true, SetupTimeout: 100 * time.Millisecond, InitializeTimeout: 60 * time.Second})
+			a, err := New(t.Context(), Config{
+				Name:               testAgentName,
+				Dial:               stdio.Command{Args: helperCommandWithEnv(t, env)}.Dial,
+				WorkingDir:         t.TempDir(),
+				LazyInitialization: true,
+				SetupTimeout:       100 * time.Millisecond,
+				InitializeTimeout:  60 * time.Second,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -183,7 +190,7 @@ func TestLazyResumeTimeoutPreservesKnownID(t *testing.T) {
 				t.Fatal(err)
 			}
 			svc := session.InMemoryService()
-			created, err := svc.Create(t.Context(), &session.CreateRequest{AppName: "lazy", UserID: "u", State: map[string]any{SessionStateKey: map[string]any{"session_id": "known"}}})
+			created, err := svc.Create(t.Context(), &session.CreateRequest{AppName: "lazy", UserID: "u", State: map[string]any{SessionStateKey: map[string]any{ownerStateField: testAgentName, "session_id": "known"}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -221,7 +228,14 @@ func TestLazyIndeterminateAttachmentSurvivesRunnerReload(t *testing.T) {
 				env["GO_NEW_RESPONSE_MARKER"] = path + ".response"
 			}
 			command := helperCommandWithEnv(t, env)
-			a, err := NewWithContext(t.Context(), Config{Command: command, WorkingDir: t.TempDir(), LazyInitialization: true, SetupTimeout: 5 * time.Second, OutputKey: "result"})
+			a, err := New(t.Context(), Config{
+				Name:               testAgentName,
+				Dial:               stdio.Command{Args: command}.Dial,
+				WorkingDir:         t.TempDir(),
+				LazyInitialization: true,
+				SetupTimeout:       5 * time.Second,
+				OutputKey:          "result",
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -283,7 +297,13 @@ func TestLazyIndeterminateAttachmentSurvivesRunnerReload(t *testing.T) {
 			if err != nil || !cfg.attachmentIndeterminate || cfg.sessionID != "" {
 				t.Fatalf("retained fence=%+v, %v", cfg, err)
 			}
-			reopened, err := NewWithContext(t.Context(), Config{Command: command, WorkingDir: a.workingDir, LazyInitialization: true, SetupTimeout: 5 * time.Second})
+			reopened, err := New(t.Context(), Config{
+				Name:               testAgentName,
+				Dial:               stdio.Command{Args: command}.Dial,
+				WorkingDir:         a.workingDir,
+				LazyInitialization: true,
+				SetupTimeout:       5 * time.Second,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -305,7 +325,14 @@ func TestLazyIndeterminateAttachmentSurvivesRunnerReload(t *testing.T) {
 }
 
 func TestLazyKnownIDSurvivesConfigurationTimeout(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{Command: helperCommandWithEnv(t, map[string]string{"GO_HANG_METHOD": "session/set_config_option", "GO_CURRENT_SESSION_MODEL": "old", "GO_EXPECT_SESSION_MODEL": "new"}), WorkingDir: t.TempDir(), LazyInitialization: true, SetupTimeout: 5 * time.Second, SessionConfig: []SessionConfigValue{SelectSessionConfigValue("model", "new")}})
+	a, err := New(t.Context(), Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_HANG_METHOD": "session/set_config_option", "GO_CURRENT_SESSION_MODEL": "old", "GO_EXPECT_SESSION_MODEL": "new"})}.Dial,
+		WorkingDir:         t.TempDir(),
+		LazyInitialization: true,
+		SetupTimeout:       5 * time.Second,
+		SessionConfig:      []SessionConfigValue{SelectSessionConfigValue("model", "new")},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +367,12 @@ func TestLazyKnownIDSurvivesConfigurationTimeout(t *testing.T) {
 
 func TestLazyCloseCancelsInitializationAndQueuedCaller(t *testing.T) {
 	path := t.TempDir() + "/methods"
-	a, err := NewWithContext(t.Context(), Config{Command: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path, "GO_HANG_METHOD": "initialize"}), LazyInitialization: true, SetupTimeout: 5 * time.Second})
+	a, err := New(t.Context(), Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path, "GO_HANG_METHOD": "initialize"})}.Dial,
+		LazyInitialization: true,
+		SetupTimeout:       5 * time.Second,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,10 +406,20 @@ func TestLazyCloseCancelsInitializationAndQueuedCaller(t *testing.T) {
 
 func TestLazyConfigurationValidation(t *testing.T) {
 	for _, cfg := range []Config{
-		{Command: []string{"missing"}, LazyInitialization: true, SetupTimeout: -time.Second},
-		{Command: []string{"missing"}, LazyInitialization: true, MCPServers: map[string]MCPServerConfig{"invalid": {Type: "invalid"}}},
+		Config{
+			Name:               testAgentName,
+			Dial:               stdio.Command{Args: []string{"missing"}}.Dial,
+			LazyInitialization: true,
+			SetupTimeout:       -time.Second,
+		},
+		Config{
+			Name:               testAgentName,
+			Dial:               stdio.Command{Args: []string{"missing"}}.Dial,
+			LazyInitialization: true,
+			MCPServers:         map[string]MCPServerConfig{"invalid": {Type: "invalid"}},
+		},
 	} {
-		if a, err := NewWithContext(t.Context(), cfg); err == nil {
+		if a, err := New(t.Context(), cfg); err == nil {
 			closeTestCloser(t, a)
 			t.Fatal("invalid local configuration accepted")
 		}
@@ -386,7 +428,14 @@ func TestLazyConfigurationValidation(t *testing.T) {
 
 func TestLazyDefinitiveAttachmentFailureCanRetry(t *testing.T) {
 	var logs testLogBuffer
-	a, err := NewWithContext(t.Context(), Config{Command: helperCommandWithEnv(t, map[string]string{"GO_FAIL_SESSION_NEW_AT": "1"}), WorkingDir: t.TempDir(), LazyInitialization: true, SetupTimeout: 5 * time.Second, Logger: testSlogLogger(&logs, slog.LevelDebug)})
+	a, err := New(t.Context(), Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_FAIL_SESSION_NEW_AT": "1"})}.Dial,
+		WorkingDir:         t.TempDir(),
+		LazyInitialization: true,
+		SetupTimeout:       5 * time.Second,
+		Logger:             testSlogLogger(&logs, slog.LevelDebug),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +476,12 @@ func TestLazyDefinitiveAttachmentFailureCanRetry(t *testing.T) {
 }
 
 func TestLazyInvocationReportsLaunchFailure(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{Command: []string{"/does/not/exist"}, WorkingDir: t.TempDir(), LazyInitialization: true})
+	a, err := New(t.Context(), Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: []string{"/does/not/exist"}}.Dial,
+		WorkingDir:         t.TempDir(),
+		LazyInitialization: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +505,12 @@ func TestLazyInvocationReportsLaunchFailure(t *testing.T) {
 
 func TestLazyAttachmentRequiresRecordedPendingState(t *testing.T) {
 	path := t.TempDir() + "/methods"
-	a, err := NewWithContext(t.Context(), Config{Command: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path}), WorkingDir: t.TempDir(), LazyInitialization: true})
+	a, err := New(t.Context(), Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path})}.Dial,
+		WorkingDir:         t.TempDir(),
+		LazyInitialization: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

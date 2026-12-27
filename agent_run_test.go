@@ -13,7 +13,8 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/go-cmp/cmp"
-	"github.com/metalagman/go-adk-acpagent/v2/acperror"
+	"github.com/metalagman/go-adk-acpagent/v3/acperror"
+	"github.com/metalagman/go-adk-acpagent/v3/stdio"
 	"google.golang.org/adk/v2/agent"
 	runnerpkg "google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/session"
@@ -27,16 +28,17 @@ func TestAgentForwardsStructuredPromptAndInstructions(t *testing.T) {
 		acp.TextBlock("look"),
 		acp.ImageBlock(base64.StdEncoding.EncodeToString(image), "image/png"),
 	}
-	a, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	a, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_EXPECT_PROMPT_BLOCKS": expectedPromptBlocksJSON(t, prompt),
 			"GO_SUPPORT_PROMPT_IMAGE": "1",
-		}),
+		})}.Dial,
 		WorkingDir:  t.TempDir(),
 		Instruction: "guide",
 	})
 	if err != nil {
-		t.Fatalf("NewWithContext() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
 	defer closeTestCloser(t, a)
 
@@ -76,12 +78,13 @@ func TestAgentForwardsStructuredPromptAndInstructions(t *testing.T) {
 }
 
 func TestAgentStopsAfterConsumerEndsIteration(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{
-		Command:    helperCommand(t),
+	a, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {
-		t.Fatalf("NewWithContext() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
 	defer closeTestCloser(t, a)
 
@@ -130,16 +133,17 @@ func TestAgentPreservesStructuredPromptDuringSessionRecovery(t *testing.T) {
 		acp.TextBlock("look"),
 		acp.ImageBlock(base64.StdEncoding.EncodeToString(image), "image/png"),
 	}
-	a, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	a, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_EXPECT_PROMPT_BLOCKS":               expectedPromptBlocksJSON(t, prompt, prompt),
 			"GO_FAIL_FIRST_PROMPT_ENTITY_NOT_FOUND": "1",
 			"GO_SUPPORT_PROMPT_IMAGE":               "1",
-		}),
+		})}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {
-		t.Fatalf("NewWithContext() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
 	defer closeTestCloser(t, a)
 
@@ -174,16 +178,17 @@ func TestAgentPreservesStructuredPromptDuringSessionRecovery(t *testing.T) {
 }
 
 func TestAgentUsesInitializedPromptCapabilities(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	a, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_PROMPT_CAP_IMAGE":            "0",
 			"GO_PROMPT_CAP_AUDIO":            "0",
 			"GO_PROMPT_CAP_EMBEDDED_CONTEXT": "0",
-		}),
+		})}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {
-		t.Fatalf("NewWithContext() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
 	defer closeTestCloser(t, a)
 
@@ -212,12 +217,13 @@ func TestAgentResumesSessionFromStateAndPersistsSessionState(t *testing.T) {
 		t.Fatalf("json.Marshal(expected prompts) error = %v", err)
 	}
 
-	a, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	a, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_SUPPORT_SESSION_RESUME": "1",
 			"GO_FAIL_IF_RESUME_CALLED":  "1",
 			"GO_EXPECT_PROMPTS":         string(expectedPromptsRaw),
-		}),
+		})}.Dial,
 		WorkingDir: workingDir,
 	})
 	if err != nil {
@@ -239,7 +245,7 @@ func TestAgentResumesSessionFromStateAndPersistsSessionState(t *testing.T) {
 		UserID:  "test-user",
 		State: map[string]any{
 			"cwd": workingDir,
-			"acp_session": map[string]any{
+			SessionStateKey: map[string]any{ownerStateField: testAgentName,
 				"session_id": sessionID,
 				"meta":       meta,
 			},
@@ -272,12 +278,13 @@ func TestAgentUsesStateSessionFromSessionID(t *testing.T) {
 		t.Fatalf("json.Marshal(expected prompts) error = %v", err)
 	}
 
-	a, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	a, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_SUPPORT_SESSION_RESUME": "1",
 			"GO_FAIL_IF_RESUME_CALLED":  "1",
 			"GO_EXPECT_PROMPTS":         string(expectedPromptsRaw),
-		}),
+		})}.Dial,
 		WorkingDir: workingDir,
 	})
 	if err != nil {
@@ -299,7 +306,7 @@ func TestAgentUsesStateSessionFromSessionID(t *testing.T) {
 		UserID:  "test-user",
 		State: map[string]any{
 			"cwd": workingDir,
-			"acp_session": map[string]any{
+			SessionStateKey: map[string]any{ownerStateField: testAgentName,
 				"session_id": callerSessionID,
 			},
 		},
@@ -333,13 +340,14 @@ func TestAgentUsesStateSessionWhenResumeCapabilityMissing(t *testing.T) {
 		t.Fatalf("json.Marshal(expected prompts) error = %v", err)
 	}
 
-	a, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	a, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_SUPPORT_LOAD_SESSION":  "1",
 			"GO_FAIL_IF_RESUME_CALLED": "1",
 			"GO_FAIL_IF_LOAD_CALLED":   "1",
 			"GO_EXPECT_PROMPTS":        string(expectedPromptsRaw),
-		}),
+		})}.Dial,
 		WorkingDir: workingDir,
 	})
 	if err != nil {
@@ -361,7 +369,7 @@ func TestAgentUsesStateSessionWhenResumeCapabilityMissing(t *testing.T) {
 		UserID:  "test-user",
 		State: map[string]any{
 			"cwd": workingDir,
-			"acp_session": map[string]any{
+			SessionStateKey: map[string]any{ownerStateField: testAgentName,
 				"session_id": sessionID,
 				"meta":       meta,
 			},
@@ -402,14 +410,15 @@ func TestAgentAddsReasoningEffortToResumeMetaDuringRecovery(t *testing.T) {
 		t.Fatalf("json.Marshal(expected resume meta) error = %v", err)
 	}
 
-	a, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	a, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_SUPPORT_SESSION_RESUME":             "1",
 			"GO_FAIL_FIRST_PROMPT_ENTITY_NOT_FOUND": "1",
 			"GO_EXPECT_RESUME_SESSION_ID":           sessionID,
 			"GO_EXPECT_RESUME_META_RAW":             string(expectedResumeMetaRaw),
 			"GO_EXPECT_PROMPTS":                     string(expectedPromptsRaw),
-		}),
+		})}.Dial,
 		WorkingDir:      workingDir,
 		ReasoningEffort: "high",
 	})
@@ -432,7 +441,7 @@ func TestAgentAddsReasoningEffortToResumeMetaDuringRecovery(t *testing.T) {
 		UserID:  "test-user",
 		State: map[string]any{
 			"cwd": workingDir,
-			"acp_session": map[string]any{
+			SessionStateKey: map[string]any{ownerStateField: testAgentName,
 				"session_id": sessionID,
 				"meta": map[string]any{
 					"codex": map[string]any{
@@ -581,8 +590,9 @@ func TestAgentRecoversPromptFailureWithResumeOrNewSession(t *testing.T) {
 				env[key] = value
 			}
 
-			a, err := NewWithContext(t.Context(), Config{
-				Command:    helperCommandWithEnv(t, env),
+			a, err := New(t.Context(), Config{
+				Name:       testAgentName,
+				Dial:       stdio.Command{Args: helperCommandWithEnv(t, env)}.Dial,
 				WorkingDir: workingDir,
 			})
 			if err != nil {
@@ -604,7 +614,7 @@ func TestAgentRecoversPromptFailureWithResumeOrNewSession(t *testing.T) {
 				UserID:  "test-user",
 				State: map[string]any{
 					"cwd": workingDir,
-					"acp_session": map[string]any{
+					SessionStateKey: map[string]any{ownerStateField: testAgentName,
 						"session_id": tc.sessionID,
 					},
 				},
@@ -633,15 +643,16 @@ func TestAgentReconfiguresResumedSessionFromExplicitConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("json.Marshal(expected prompts) error = %v", err)
 	}
-	a, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	a, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_SUPPORT_SESSION_RESUME":             "1",
 			"GO_FAIL_FIRST_PROMPT_ENTITY_NOT_FOUND": "1",
 			"GO_EXPECT_RESUME_SESSION_ID":           "saved-session",
 			"GO_CURRENT_SESSION_MODEL":              "old-model",
 			"GO_EXPECT_SESSION_MODEL":               "new-model",
 			"GO_EXPECT_PROMPTS":                     string(expectedPrompts),
-		}),
+		})}.Dial,
 		WorkingDir: workingDir,
 		SessionConfig: []SessionConfigValue{
 			SelectSessionConfigValue("model", "new-model"),
@@ -653,7 +664,7 @@ func TestAgentReconfiguresResumedSessionFromExplicitConfig(t *testing.T) {
 	defer closeTestCloser(t, a)
 
 	r, sess := newRunnerWithACPState(t, a, workingDir, map[string]any{
-		"session_id": "saved-session",
+		ownerStateField: testAgentName, "session_id": "saved-session",
 		"config_values": []any{
 			map[string]any{"id": "model", "value": "old-model"},
 		},
@@ -676,8 +687,9 @@ func TestAgentReportsResumedSessionConfigFailureAsFinalEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("json.Marshal(expected prompts) error = %v", err)
 	}
-	a, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	a, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_SUPPORT_SESSION_RESUME":             "1",
 			"GO_FAIL_FIRST_PROMPT_ENTITY_NOT_FOUND": "1",
 			"GO_EXPECT_RESUME_SESSION_ID":           "saved-session",
@@ -685,7 +697,7 @@ func TestAgentReportsResumedSessionConfigFailureAsFinalEvent(t *testing.T) {
 			"GO_EXPECT_SESSION_MODEL":               "new-model",
 			"GO_DISABLE_SET_CONFIG_OPTION":          "1",
 			"GO_EXPECT_PROMPTS":                     string(expectedPrompts),
-		}),
+		})}.Dial,
 		WorkingDir: workingDir,
 		SessionConfig: []SessionConfigValue{
 			SelectSessionConfigValue("model", "new-model"),
@@ -697,7 +709,7 @@ func TestAgentReportsResumedSessionConfigFailureAsFinalEvent(t *testing.T) {
 	defer closeTestCloser(t, a)
 
 	r, sess := newRunnerWithACPState(t, a, workingDir, map[string]any{
-		"session_id": "saved-session",
+		ownerStateField: testAgentName, "session_id": "saved-session",
 		"config_values": []any{
 			map[string]any{"id": "model", "value": "old-model"},
 		},
@@ -727,8 +739,9 @@ func TestAgentReportsResumedSessionConfigFailureAsFinalEvent(t *testing.T) {
 }
 
 func TestAgentReportsNewSessionConfigFailureAsFinalEvent(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{
-		Command:    helperCommand(t),
+	a, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
 		WorkingDir: t.TempDir(),
 		SessionConfig: []SessionConfigValue{
 			SelectSessionConfigValue("reasoning_effort", "medium"),
@@ -792,7 +805,7 @@ func TestAgentPersistsReplacementSessionIDAfterResumeFallback(t *testing.T) {
 		UserID:  "test-user",
 		State: map[string]any{
 			"cwd": workingDir,
-			"acp_session": map[string]any{
+			SessionStateKey: map[string]any{ownerStateField: testAgentName,
 				"session_id": "stale-session",
 			},
 		},
@@ -805,15 +818,16 @@ func TestAgentPersistsReplacementSessionIDAfterResumeFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("json.Marshal(first prompts) error = %v", err)
 	}
-	firstAgent, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	firstAgent, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_SUPPORT_SESSION_RESUME":                             "1",
 			"GO_SUPPORT_LOAD_SESSION":                               "1",
 			"GO_FAIL_IF_LOAD_CALLED":                                "1",
 			"GO_FAIL_FIRST_PROMPT_ENTITY_NOT_FOUND":                 "1",
 			"GO_FAIL_FIRST_RESUME_INVALID_PARAMS_SESSION_NOT_FOUND": "1",
 			"GO_EXPECT_PROMPTS":                                     string(firstPromptsRaw),
-		}),
+		})}.Dial,
 		WorkingDir: workingDir,
 	})
 	if err != nil {
@@ -865,12 +879,13 @@ func TestAgentPersistsReplacementSessionIDAfterResumeFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("json.Marshal(second prompts) error = %v", err)
 	}
-	secondAgent, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	secondAgent, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_SUPPORT_SESSION_RESUME": "1",
 			"GO_FAIL_IF_RESUME_CALLED":  "1",
 			"GO_EXPECT_PROMPTS":         string(secondPromptsRaw),
-		}),
+		})}.Dial,
 		WorkingDir: workingDir,
 	})
 	if err != nil {
@@ -904,12 +919,13 @@ func TestAgentSkipsInstructionPrependForStateSession(t *testing.T) {
 		t.Fatalf("json.Marshal(expected prompts) error = %v", err)
 	}
 
-	a, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	a, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_SUPPORT_SESSION_RESUME": "1",
 			"GO_FAIL_IF_RESUME_CALLED":  "1",
 			"GO_EXPECT_PROMPTS":         string(expectedPromptsRaw),
-		}),
+		})}.Dial,
 		WorkingDir:  workingDir,
 		Instruction: "missing={not_set}",
 	})
@@ -932,7 +948,7 @@ func TestAgentSkipsInstructionPrependForStateSession(t *testing.T) {
 		UserID:  "test-user",
 		State: map[string]any{
 			"cwd": workingDir,
-			"acp_session": map[string]any{
+			SessionStateKey: map[string]any{ownerStateField: testAgentName,
 				"session_id": sessionID,
 			},
 		},
@@ -958,10 +974,11 @@ func TestAgentUsesStateSessionWhenSessionConfigChanges(t *testing.T) {
 	var bootstrapBuf testLogBuffer
 	bootstrapLogger := testSlogLogger(&bootstrapBuf, slog.LevelDebug)
 
-	a, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	a, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_EXPECT_SESSION_CWD": defaultWorkingDir,
-		}),
+		})}.Dial,
 		WorkingDir: defaultWorkingDir,
 		Logger:     bootstrapLogger,
 	})
@@ -1026,11 +1043,12 @@ func TestAgentRecoversMissingRemoteSessionDuringPrompt(t *testing.T) {
 		t.Fatalf("json.Marshal(expected prompts) error = %v", err)
 	}
 
-	a, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	a, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_FAIL_FIRST_PROMPT_ENTITY_NOT_FOUND": "1",
 			"GO_EXPECT_PROMPTS":                     string(expectedPromptsRaw),
-		}),
+		})}.Dial,
 		WorkingDir:  t.TempDir(),
 		Instruction: "bootstrap instruction",
 	})
@@ -1178,8 +1196,9 @@ func collectEventTexts(t *testing.T, events iter.Seq2[*session.Event, error]) []
 }
 
 func TestAgentRunDoesNotDuplicatePartialInFinalEvent(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{
-		Command:    helperCommand(t),
+	a, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {
@@ -1208,8 +1227,9 @@ func TestAgentRunDoesNotDuplicatePartialInFinalEvent(t *testing.T) {
 }
 
 func TestAgentRunTurnCompleteIncludesFinalContent(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{
-		Command:    helperCommand(t),
+	a, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {
@@ -1268,8 +1288,9 @@ func TestAgentRunTurnCompleteIncludesFinalContent(t *testing.T) {
 }
 
 func TestAgentRunTurnCompleteIncludesTerminalProviderErrorWithoutVisibleReply(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{
-		Command:    helperCommand(t),
+	a, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {
@@ -1311,8 +1332,9 @@ func TestAgentRunTurnCompleteIncludesTerminalProviderErrorWithoutVisibleReply(t 
 }
 
 func TestAgentRunTurnCompleteIncludesPromptMetaTerminalErrorWithoutVisibleReply(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{
-		Command:    helperCommand(t),
+	a, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {
@@ -1364,7 +1386,11 @@ func TestAgentRunMapsProviderRequestErrorToTurnComplete(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			a, err := NewWithContext(t.Context(), Config{Command: helperCommand(t), WorkingDir: t.TempDir()})
+			a, err := New(t.Context(), Config{
+				Name:       testAgentName,
+				Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
+				WorkingDir: t.TempDir(),
+			})
 			if err != nil {
 				t.Fatalf("New() error = %v", err)
 			}
@@ -1414,8 +1440,9 @@ func TestAgentRunMapsProviderRequestErrorToTurnComplete(t *testing.T) {
 }
 
 func TestAgentRunIgnoresRetryOnlyErrorsWhenTurnLaterSucceeds(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{
-		Command:    helperCommand(t),
+	a, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {
@@ -1485,8 +1512,9 @@ func TestAgentRunUsesInvocationLogger(t *testing.T) {
 	var bootstrapBuf testLogBuffer
 	bootstrapLogger := testSlogLogger(&bootstrapBuf, slog.LevelDebug)
 
-	a, err := NewWithContext(t.Context(), Config{
-		Command:    helperCommand(t),
+	a, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
 		WorkingDir: t.TempDir(),
 		Logger:     bootstrapLogger,
 	})
@@ -1562,8 +1590,9 @@ func TestAgentRunUsesInvocationLogger(t *testing.T) {
 }
 
 func TestAgentRunMapsACPEventsToADKEvents(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{
-		Command:    helperCommand(t),
+	a, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {
@@ -1634,8 +1663,9 @@ func TestAgentRunMapsACPEventsToADKEvents(t *testing.T) {
 }
 
 func TestAgentRunMapsACPPlanUpdatesToStateDelta(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{
-		Command:    helperCommand(t),
+	a, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {
@@ -1755,7 +1785,7 @@ func TestClientCreateSessionSetsMCPServers(t *testing.T) {
 	}
 	expectedJSON, _ := json.Marshal(expectedServers)
 
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_EXPECT_MCP_SERVERS": string(expectedJSON),
 		}),
@@ -1778,7 +1808,7 @@ func TestClientCreateSessionSetsMCPServers(t *testing.T) {
 }
 
 func TestClientNewSessionSendsEmptyMCPServersArrayWhenNil(t *testing.T) {
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command: helperCommandWithEnv(t, map[string]string{
 			"GO_EXPECT_MCP_SERVERS_RAW": "[]",
 		}),
@@ -1803,8 +1833,9 @@ func TestClientNewSessionSendsEmptyMCPServersArrayWhenNil(t *testing.T) {
 func TestAgentConfigMCPServersUseEmptyArraysNotNull(t *testing.T) {
 	expectedRaw := `[{"headers":[],"name":"http_server","type":"http","url":"http://localhost:9999/mcp"},{"headers":[],"name":"sse_server","type":"sse","url":"http://localhost:9998/sse"},{"args":[],"command":"echo","env":[],"name":"stdio_server"}]`
 
-	a, err := NewWithContext(t.Context(), Config{
-		Command:    helperCommandWithEnv(t, map[string]string{"GO_EXPECT_MCP_SERVERS_RAW": expectedRaw}),
+	a, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_EXPECT_MCP_SERVERS_RAW": expectedRaw})}.Dial,
 		WorkingDir: t.TempDir(),
 		MCPServers: map[string]MCPServerConfig{
 			"stdio_server": {
@@ -1848,8 +1879,9 @@ func TestAgentConfigMCPServersUseEmptyArraysNotNull(t *testing.T) {
 }
 
 func TestAgentRunStoresOutputKeyInFinalStateDelta(t *testing.T) {
-	a, err := NewWithContext(t.Context(), Config{
-		Command:    helperCommand(t),
+	a, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
 		WorkingDir: t.TempDir(),
 		OutputKey:  "result",
 	})
@@ -1961,12 +1993,13 @@ func helperCommandWithEnv(t *testing.T, env map[string]string) []string {
 
 func TestAgentDoesNotRetryPromptOnQueryClosed(t *testing.T) {
 	methodLog := t.TempDir() + "/methods"
-	a, err := NewWithContext(t.Context(), Config{
-		Command: helperCommandWithEnv(t, map[string]string{
+	a, err := New(t.Context(), Config{
+		Name: testAgentName,
+		Dial: stdio.Command{Args: helperCommandWithEnv(t, map[string]string{
 			"GO_SUPPORT_SESSION_RESUME":         "1",
 			"GO_FAIL_FIRST_PROMPT_QUERY_CLOSED": "1",
 			"GO_METHOD_LOG":                     methodLog,
-		}),
+		})}.Dial,
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {

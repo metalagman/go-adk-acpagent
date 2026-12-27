@@ -1,19 +1,28 @@
 # Provider Recipes
 
-`go-adk-acpagent` is provider-agnostic. Provider support comes from the ACP
-command you run.
+For local providers, import `github.com/metalagman/go-adk-acpagent/v3`
+as `acpagent` and `github.com/metalagman/go-adk-acpagent/v3/stdio` as
+`stdio`. Each snippet assumes a lifecycle context named `ctx`. Check the
+error and call `agentRuntime.Close()` on shutdown after successful creation.
 
-Each recipe below shows the `Config.Command` shape used to start the ACP stdio
-agent. Add `SessionConfig`, `ReasoningEffort`, `MCPServers`, `Logger`, and
-`Stderr` as needed for your application.
+`stdio.Command` controls the executable, process directory, environment
+and stderr. A nil `Env` inherits the parent environment. An empty slice
+clears it. Choose a distinct `Name` for each independent profile. The ACP
+session uses `WorkingDir` unless an ADK session overrides it. For a remote
+agent, see [Transports](transports.md).
 
 ## OpenCode
 
 ```go
-agentRuntime, err := acpagent.NewWithContext(ctx, acpagent.Config{
-	Command:    []string{"opencode", "acp"},
+cmd := stdio.Command{
+	Args:   []string{"opencode", "acp"},
+	Dir:    "/workspace",
+	Stderr: os.Stderr,
+}
+agentRuntime, err := acpagent.New(ctx, acpagent.Config{
+	Name:       "opencode",
+	Dial:       cmd.Dial,
 	WorkingDir: "/workspace",
-	Stderr:     os.Stderr,
 	Logger:     logger,
 })
 ```
@@ -25,10 +34,15 @@ OpenCode ACP agent.
 ## Codex
 
 ```go
-agentRuntime, err := acpagent.NewWithContext(ctx, acpagent.Config{
-	Command:    []string{"npx", "-y", "@normahq/codex-acp-bridge@latest"},
+cmd := stdio.Command{
+	Args:   []string{"npx", "-y", "@normahq/codex-acp-bridge@latest"},
+	Dir:    "/workspace",
+	Stderr: os.Stderr,
+}
+agentRuntime, err := acpagent.New(ctx, acpagent.Config{
+	Name:       "codex",
+	Dial:       cmd.Dial,
 	WorkingDir: "/workspace",
-	Stderr:     os.Stderr,
 	Logger:     logger,
 })
 ```
@@ -40,10 +54,15 @@ metadata. The adapter sends reasoning effort through
 ## Claude Code
 
 ```go
-agentRuntime, err := acpagent.NewWithContext(ctx, acpagent.Config{
-	Command:    []string{"npx", "-y", "@zed-industries/claude-code-acp@latest"},
+cmd := stdio.Command{
+	Args:   []string{"npx", "-y", "@zed-industries/claude-code-acp@latest"},
+	Dir:    "/workspace",
+	Stderr: os.Stderr,
+}
+agentRuntime, err := acpagent.New(ctx, acpagent.Config{
+	Name:       "claude",
+	Dial:       cmd.Dial,
 	WorkingDir: "/workspace",
-	Stderr:     os.Stderr,
 	Logger:     logger,
 })
 ```
@@ -54,17 +73,22 @@ version pinned in production if reproducibility matters.
 ## Pi
 
 ```go
-agentRuntime, err := acpagent.NewWithContext(ctx, acpagent.Config{
-	Command:    []string{"npx", "-y", "pi-acp"},
+cmd := stdio.Command{
+	Args:   []string{"npx", "-y", "pi-acp"},
+	Dir:    "/workspace",
+	Stderr: os.Stderr,
+}
+agentRuntime, err := acpagent.New(ctx, acpagent.Config{
+	Name:       "pi",
+	Dial:       cmd.Dial,
 	WorkingDir: "/workspace",
-	Stderr:     os.Stderr,
 	Logger:     logger,
 })
 ```
 
 `pi-acp` is the ACP wrapper for the Pi coding agent. Install and configure Pi
 separately with `@earendil-works/pi-coding-agent`, then run the wrapper with
-`npx -y pi-acp`. If `pi-acp` is globally installed, `Command` can be
+`npx -y pi-acp`. If `pi-acp` is globally installed, `cmd.Args` can be
 `[]string{"pi-acp"}` instead.
 
 Pin the npm package version in production if reproducibility matters. Pi
@@ -78,10 +102,15 @@ config option with values `off`, `minimal`, `low`, `medium`, `high`, or
 Use this for any local executable or script that implements ACP over stdio.
 
 ```go
-agentRuntime, err := acpagent.NewWithContext(ctx, acpagent.Config{
-	Command:    []string{"/usr/local/bin/my-acp-agent", "--stdio"},
+cmd := stdio.Command{
+	Args:   []string{"/usr/local/bin/my-acp-agent", "--stdio"},
+	Dir:    "/workspace",
+	Stderr: os.Stderr,
+}
+agentRuntime, err := acpagent.New(ctx, acpagent.Config{
+	Name:       "local",
+	Dial:       cmd.Dial,
 	WorkingDir: "/workspace",
-	Stderr:     os.Stderr,
 	Logger:     logger,
 })
 ```
@@ -92,11 +121,16 @@ do not corrupt the JSON-RPC stream.
 ## MCP Servers
 
 ACP agents that accept MCP server definitions can receive them through
-`Config.MCPServers`:
+`Config.MCPServers`.
 
 ```go
-agentRuntime, err := acpagent.NewWithContext(ctx, acpagent.Config{
-	Command:    []string{"opencode", "acp"},
+cmd := stdio.Command{
+	Args: []string{"opencode", "acp"},
+	Dir:  "/workspace",
+}
+agentRuntime, err := acpagent.New(ctx, acpagent.Config{
+	Name:       "opencode",
+	Dial:       cmd.Dial,
 	WorkingDir: "/workspace",
 	MCPServers: map[string]acpagent.MCPServerConfig{
 		"tools": {
@@ -108,4 +142,5 @@ agentRuntime, err := acpagent.NewWithContext(ctx, acpagent.Config{
 })
 ```
 
-Supported MCP transports are stdio, HTTP, and SSE.
+The MCP transport (stdio, HTTP, or SSE) is independent of the ACP stream.
+The ACP agent needs access to the configured MCP executable or endpoint.

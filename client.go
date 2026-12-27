@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,24 +51,12 @@ const suppressLastChunkLogContextKey promptContextKey = "acpagent.suppress_last_
 // PromptWithContent for the request's ACP session.
 type ProtocolPermissionHandler func(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error)
 
-// ClientConfig configures an ACP subprocess client.
+// ClientConfig configures protocol metadata and callbacks.
 type ClientConfig struct {
-	// Command is the argv array used to start the ACP subprocess.
-	Command []string
-	// Environment is the exact environment supplied to the ACP subprocess.
-	// A nil slice inherits the current process environment. A non-nil empty
-	// slice starts the subprocess with an empty environment.
-	Environment []string
-	// WorkingDir is the directory where the ACP subprocess is executed
-	// (cmd.Dir). It is independent from ACP session/new.cwd, which is provided
-	// per session creation call.
-	WorkingDir string
 	// ClientName is the name reported to the ACP server. Defaults to "runtime-acpagent".
 	ClientName string
 	// ClientVersion is the version reported to the ACP server. Defaults to "dev".
 	ClientVersion string
-	// Stderr is an optional writer for the ACP subprocess's standard error.
-	Stderr io.Writer
 	// PermissionHandler decides how to respond to ACP permission requests.
 	PermissionHandler ProtocolPermissionHandler
 	// Logger is the slog logger to use for this client.
@@ -87,14 +74,10 @@ type ExtendedSessionNotification struct {
 	Method string
 }
 
-// Client manages a single Agent Client Protocol (ACP) subprocess and its
-// communication over standard input/output. It implements the acp.Client interface
-// to handle protocol-level callbacks and manages multiple concurrent prompt sessions.
+// Client owns a full-duplex ACP stream and multiplexes concurrent sessions.
 type Client struct {
-	ctx               context.Context
-	cancelProcess     context.CancelFunc
-	cmd               *exec.Cmd
-	stdin             io.WriteCloser
+	stream            io.ReadWriteCloser
+	calls             pendingCalls
 	conn              *acp.ClientSideConnection
 	permissionHandler ProtocolPermissionHandler
 	clientName        string
@@ -152,17 +135,19 @@ type PromptResult struct {
 
 var _ acp.Client = (*Client)(nil)
 
-// NewClient starts an ACP subprocess and returns a protocol client over stdio.
-// The caller must call [Client.Close] to release the subprocess and associated
-// resources.
-func NewClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
-	if len(cfg.Command) == 0 {
-		return nil, errors.New("acp command is required")
-	}
+// NewClient takes ownership of stream on success. The stream must support a
+// reader and writer concurrently and Close must unblock both. Call Initialize
+// before using ACP operations. Cancel ctx or call Close to release the client.
+func NewClient(ctx context.Context, stream io.ReadWriteCloser, cfg ClientConfig) (*Client, error) {
 	if ctx == nil {
-		ctx = context.Background()
+		return nil, errors.New("acp client: context is required")
 	}
-
+	if stream == nil {
+		return nil, errors.New("acp client: stream is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	l := newLogger(cfg.Logger, "acpagent.client").withContext(ctx)
 	clientName := strings.TrimSpace(cfg.ClientName)
 	if clientName == "" {
@@ -173,48 +158,8 @@ func NewClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 		clientVersion = defaultClientVersion
 	}
 
-	stderr := cfg.Stderr
-	if stderr == nil {
-		stderr = io.Discard
-	}
-
-	ctx, cancelProcess := context.WithCancel(ctx)
-	keepProcess := false
-	defer func() {
-		if !keepProcess {
-			cancelProcess()
-		}
-	}()
-	cmd := exec.CommandContext(ctx, cfg.Command[0], cfg.Command[1:]...)
-	cmd.Dir = cfg.WorkingDir
-	cmd.Env = cloneEnvironment(cfg.Environment)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("acp stdin pipe: %w", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdin.Close()
-		return nil, fmt.Errorf("acp stdout pipe: %w", err)
-	}
-	cmd.Stderr = stderr
-
-	l.Debug().
-		Int("argv_count", len(cfg.Command)).
-		Msg("starting acp process")
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		return nil, fmt.Errorf("start acp process: %w", err)
-	}
-	if cmd.Process != nil {
-		l.Debug().Int("pid", cmd.Process.Pid).Msg("acp process started")
-	}
-
 	c := &Client{
-		ctx:               ctx,
-		cancelProcess:     cancelProcess,
-		cmd:               cmd,
-		stdin:             stdin,
+		stream:            stream,
 		permissionHandler: cfg.PermissionHandler,
 		clientName:        clientName,
 		clientVersion:     clientVersion,
@@ -226,24 +171,18 @@ func NewClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 		dispatchDone:      make(chan struct{}),
 	}
 
-	wireWriter := newWireLoggingWriter(stdin, l)
-	wireReader := newWireLoggingReader(stdout, l, c.enqueueUpdateFromWire)
+	wireWriter := newWireLoggingWriter(streamWriter{c}, l)
+	wireReader := newWireLoggingReader(&streamReader{client: c}, l, c.enqueueUpdateFromWire)
+	wireWriter.buffer.onRequest = c.calls.request
+	wireReader.buffer.onResponse = c.calls.response
 	gatedReader, releaseReader := newConnectionStartReader(wireReader)
 	c.conn = acp.NewClientSideConnection(c, wireWriter, gatedReader)
 	c.conn.SetLogger(l.slog())
 	releaseReader()
 
 	go c.dispatchUpdates()
-	go c.waitLoop()
-	keepProcess = true
+	go c.watch(ctx)
 	return c, nil
-}
-
-func cloneEnvironment(environment []string) []string {
-	if environment == nil {
-		return nil
-	}
-	return append(make([]string, 0, len(environment)), environment...)
 }
 
 func (c *Client) loggerForContext(ctx context.Context) logger {
@@ -255,7 +194,7 @@ func (c *Client) loggerForContext(ctx context.Context) logger {
 func (c *Client) Initialize(ctx context.Context) (acp.InitializeResponse, error) {
 	l := c.loggerForContext(ctx)
 	l.Debug().Msg("sending acp initialize")
-	resp, err := c.conn.Initialize(ctx, acp.InitializeRequest{
+	resp, err := callRPC(c, ctx, c.conn.Initialize, acp.InitializeRequest{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		ClientInfo: &acp.Implementation{
 			Name:    c.clientName,
@@ -314,7 +253,7 @@ func (c *Client) Authenticate(ctx context.Context, methodID string) error {
 	}
 	l := c.loggerForContext(ctx)
 	l.Debug().Str("method_id", methodID).Msg("sending acp authenticate")
-	_, err := c.conn.Authenticate(ctx, acp.AuthenticateRequest{MethodId: methodID})
+	_, err := callRPC(c, ctx, c.conn.Authenticate, acp.AuthenticateRequest{MethodId: methodID})
 	if err != nil {
 		return err
 	}
@@ -351,7 +290,7 @@ func (c *Client) NewSessionWithMeta(ctx context.Context, cwd string, mcpServers 
 		Int("mcp_servers", len(mcpServers))
 	logEvent.Msg("sending acp session/new")
 
-	resp, err := c.conn.NewSession(ctx, req)
+	resp, err := callRPC(c, ctx, c.conn.NewSession, req)
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}
@@ -408,7 +347,7 @@ func (c *Client) ResumeSessionWithMeta(ctx context.Context, sessionID, cwd strin
 	if len(reqMeta) > 0 {
 		req.Meta = reqMeta
 	}
-	resp, err := c.conn.ResumeSession(ctx, req)
+	resp, err := callRPC(c, ctx, c.conn.ResumeSession, req)
 	if err != nil {
 		return acp.ResumeSessionResponse{}, err
 	}
@@ -442,7 +381,7 @@ func (c *Client) LoadSessionWithMeta(ctx context.Context, sessionID, cwd string,
 	if len(reqMeta) > 0 {
 		req.Meta = reqMeta
 	}
-	resp, err := c.conn.LoadSession(ctx, req)
+	resp, err := callRPC(c, ctx, c.conn.LoadSession, req)
 	if err != nil {
 		return acp.LoadSessionResponse{}, err
 	}
@@ -679,7 +618,7 @@ func collectSessionConfigValues(options []acp.SessionConfigOption, modes *acp.Se
 func (c *Client) SetSessionConfigOption(ctx context.Context, req acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
 	l := c.loggerForContext(ctx)
 	l.Debug().Msg("sending acp session/set_config_option")
-	resp, err := c.conn.SetSessionConfigOption(ctx, req)
+	resp, err := callRPC(c, ctx, c.conn.SetSessionConfigOption, req)
 	if err != nil {
 		return acp.SetSessionConfigOptionResponse{}, err
 	}
@@ -702,7 +641,7 @@ func (c *Client) SetSessionMode(ctx context.Context, sessionID, mode string) err
 		Str("acp_session_id", sessionID).
 		Str("mode", trimmedMode).
 		Msg("sending acp session/set_mode")
-	_, err := c.conn.SetSessionMode(ctx, acp.SetSessionModeRequest{
+	_, err := callRPC(c, ctx, c.conn.SetSessionMode, acp.SetSessionModeRequest{
 		SessionId: acp.SessionId(sessionID),
 		ModeId:    acp.SessionModeId(trimmedMode),
 	})
@@ -878,7 +817,7 @@ func (c *Client) promptWithBlocksOperation(ctx context.Context, sessionID string
 			defer c.endSessionOperation(active)
 		}
 
-		resp, err := c.conn.Prompt(ctx, acp.PromptRequest{
+		resp, err := callRPC(c, ctx, c.conn.Prompt, acp.PromptRequest{
 			SessionId: activeSessionID,
 			Prompt:    promptBlocks,
 		})
@@ -924,5 +863,3 @@ func renderACPContentBlocks(blocks []acp.ContentBlock) string {
 	}
 	return strings.Join(parts, "\n\n")
 }
-
-// Close stops the ACP subprocess and waits for cleanup to finish.

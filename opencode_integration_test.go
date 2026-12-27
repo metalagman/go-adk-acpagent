@@ -15,6 +15,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/metalagman/go-adk-acpagent/v3/stdio"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	adkagent "google.golang.org/adk/v2/agent"
 	runnerpkg "google.golang.org/adk/v2/runner"
@@ -67,10 +68,10 @@ func TestOpenCodeACPIntegration_AgentWithMCPServers(t *testing.T) {
 	mcpCommand := opencodeMCPHelperCommand(t)
 
 	var stderr bytes.Buffer
-	agentWithMCP, err := NewWithContext(t.Context(), Config{
-		Command:    []string{"opencode", "acp"},
+	agentWithMCP, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: []string{"opencode", "acp"}, Dir: workingDir, Stderr: &stderr}.Dial,
 		WorkingDir: workingDir,
-		Stderr:     &stderr,
 		MCPServers: map[string]MCPServerConfig{
 			"runtime-opencode-mcp-helper": {
 				Type: MCPServerTypeStdio,
@@ -209,7 +210,7 @@ func newOpenCodeACPClient(t *testing.T, workingDir string, commandArgs ...string
 
 	command := append([]string{"opencode"}, commandArgs...)
 	var stderr bytes.Buffer
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command:    command,
 		WorkingDir: workingDir,
 		Stderr:     &stderr,

@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/metalagman/go-adk-acpagent/v2/acperror"
+	"github.com/metalagman/go-adk-acpagent/v3/acperror"
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 )

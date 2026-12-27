@@ -8,13 +8,15 @@ binding and per-session overrides.
 `CWDStateKey` (`"cwd"`) overrides the ACP session working directory for one ADK
 session.
 
-`SessionStateKey` (`"acp_session"`) stores ACP session data:
+`SessionStateKey` (`"acp_session_v3"`) stores the ACP binding and options.
+A binding for an agent named `work` can look like this.
 
 ```go
 map[string]any{
+	"owner":      "work",
 	"session_id": "provider-session-id",
 	"config_values": []map[string]string{
-		{"id": "model", "value": "gpt-5-codex"},
+		{"id": "mode", "value": "build"},
 	},
 	"meta": map[string]any{"codex": map[string]any{}},
 }
@@ -23,24 +25,39 @@ map[string]any{
 `PlanStateKey` (`"acp_plan"`) stores the latest ACP plan snapshot projected from
 ACP `session/update.plan` notifications.
 
+## Upgrading from v2
+
+Keep your ADK session service and event history. Version 3 leaves the old
+`acp_session` entry untouched and ignores all its IDs, including parked IDs
+and IDs without an owner. The first turn creates a fresh ACP session and
+writes its binding to `acp_session_v3`. Provider-side conversation memory
+does not transfer. Set any required metadata under the new key.
+
 ## Lifecycle
 
-On first use, the adapter creates an ACP session and writes
-`SessionStateKey.session_id` into the live ADK session state. Later invocations
-in the same ADK session reuse that ID.
+`Config.Name` is the only identity within an ADK session. Use a different
+name for each independent profile, and keep that name stable across restarts.
+Changing the command, credentials, working directory or model leaves the
+identity unchanged. Choose names that contain no secrets.
+
+When B takes over from A, the adapter parks A's binding under `parked`,
+keyed by name. Returning to A restores its own binding. The adapter retains
+up to eight inactive bindings, evicting the oldest first. An unowned ID is
+never resumed. Use a fresh ADK session or clear the entire v3 binding when
+resetting a conversation.
 
 If the ACP agent supports `session/resume`, the adapter uses the stored ACP
 session ID to resume after recoverable prompt failures. If the stored ACP
 session is stale, the adapter creates a new ACP session and updates the ADK
 state.
 
-ACP `session/load` is intentionally not used. ACP load replays prior history,
-and this package does not map that replay into ADK-visible event history.
+The ADK adapter avoids `session/load` during recovery because it replays
+prior history. Low-level clients can call `Client.LoadSession` explicitly.
 
 ## Working Directory
 
 `Config.WorkingDir` is the default ACP session cwd. Set `CWDStateKey` in ADK
-session state to override it for a specific ADK session:
+session state to override it for a specific ADK session.
 
 ```go
 state := map[string]any{
@@ -48,13 +65,16 @@ state := map[string]any{
 }
 ```
 
-The cwd must exist and must be a directory. Invalid cwd values fail before ACP
-session creation.
+Supply an absolute path valid on the agent host. A non-string override or
+blank path fails before the session request. The adapter forwards the path
+unchanged, without resolving it or checking the local filesystem. The agent
+host determines whether it is accessible. For stdio, `stdio.Command.Dir`
+sets the local process directory independently.
 
 ## Metadata
 
 Set `SessionStateKey.meta` to send provider metadata to ACP `session/new._meta`
-and `session/resume._meta`:
+and `session/resume._meta`.
 
 ```go
 state := map[string]any{
@@ -74,26 +94,26 @@ when those fields are not already present.
 
 ## Session Config Values
 
-For model selection, prefer `Config.DesiredModel`. It is a semantic preference:
-the adapter discovers the select option categorized as `Model` and uses its
-advertised option ID. A nil pointer leaves selection to the provider; a non-nil
-blank value is rejected before the ACP process starts. Before prompting, a
-nonempty preference is inspected and, when needed, applied once and verified.
+For model selection, prefer `Config.DesiredModel`. The adapter discovers the select option categorized as `Model` and uses its
+advertised option ID. A nil pointer leaves selection to the provider. A non-nil
+blank value is rejected before dialing. Before prompting, a nonempty
+preference is inspected and, when needed, applied once and verified.
 An unavailable or uncertain result prevents the prompt. The preference and its
-verification are Product-local and are not written to ADK session state;
-callers that need restart durability must reconstruct the Product with the
-desired value.
+verification belong to the running agent. Supply the desired value again
+when creating a new agent after a restart.
 
 `Config.SessionConfig` is applied through ACP `session/set_config_option`.
 Use it for literal-ID ACP session-bound choices such as mode, thought level, or
-provider-specific controls:
+provider-specific controls.
 
 ```go
-agentRuntime, err := acpagent.NewWithContext(ctx, acpagent.Config{
-	Command:    []string{"opencode", "acp"},
+cmd := stdio.Command{Args: []string{"opencode", "acp"}}
+agentRuntime, err := acpagent.New(ctx, acpagent.Config{
+	Name:       "work",
+	Dial:       cmd.Dial,
 	WorkingDir: "/workspace",
 	SessionConfig: []acpagent.SessionConfigValue{
-		acpagent.SelectSessionConfigValue("model", "opencode/big-pickle"),
+		acpagent.SelectSessionConfigValue("mode", "build"),
 		acpagent.BooleanSessionConfigValue("fast_mode", true),
 	},
 })
@@ -104,7 +124,7 @@ option ID. Persisted values are retained for IDs omitted from configuration.
 The adapter persists non-model current values returned from ACP `session/new`,
 `session/resume`, `session/set_config_option`, and
 `session/update.config_option`. Model descriptors, observations, desired
-preferences, and verification state remain Product-local. Other select values
+preferences, and verification state stay with the running agent. Other select values
 are stored as
 `{"id":"mode","value":"..."}`; boolean values are stored as
 `{"id":"fast_mode","type":"boolean","value":true}`.
@@ -112,11 +132,13 @@ are stored as
 ## Output State
 
 Set `Config.OutputKey` to store the final visible model output in the ADK event
-state delta for the invocation:
+state delta for the invocation.
 
 ```go
-agentRuntime, err := acpagent.NewWithContext(ctx, acpagent.Config{
-	Command:    []string{"opencode", "acp"},
+cmd := stdio.Command{Args: []string{"opencode", "acp"}}
+agentRuntime, err := acpagent.New(ctx, acpagent.Config{
+	Name:       "work",
+	Dial:       cmd.Dial,
 	WorkingDir: "/workspace",
 	OutputKey:  "last_agent_output",
 })
@@ -132,7 +154,7 @@ recording `SessionStateKey.attachment_indeterminate=true` before entering
 after call entry leaves the fence: the remote side may have created a session,
 and neither ordinary resend nor constructing another Agent may replay creation.
 Owner-aware resolution still applies; another owner's session is never reused.
-The retained fence is checked before lazy process initialization.
+The retained fence is checked before lazy dialing.
 
 A successful response records the known remote ID and clears pending creation
 before post-attachment configuration. A later configuration timeout therefore

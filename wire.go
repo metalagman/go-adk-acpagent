@@ -15,16 +15,14 @@ type wireLoggingWriter struct {
 	buffer *wireLogBuffer
 }
 
-func newWireLoggingWriter(writer io.Writer, logger logger) io.Writer {
+func newWireLoggingWriter(writer io.Writer, logger logger) *wireLoggingWriter {
 	return &wireLoggingWriter{writer: writer, buffer: newWireLogBuffer("send", logger, nil)}
 }
 
 func (w *wireLoggingWriter) Write(p []byte) (int, error) {
-	n, err := w.writer.Write(p)
-	if n > 0 {
-		w.buffer.append(p[:n])
-	}
-	return n, err
+	// A peer can reply before Write returns (e.g. SSE before HTTP 202).
+	w.buffer.append(p)
+	return w.writer.Write(p)
 }
 
 type wireLoggingReader struct {
@@ -32,7 +30,7 @@ type wireLoggingReader struct {
 	buffer *wireLogBuffer
 }
 
-func newWireLoggingReader(reader io.Reader, logger logger, onSessionUpdate func(ExtendedSessionNotification)) io.Reader {
+func newWireLoggingReader(reader io.Reader, logger logger, onSessionUpdate func(ExtendedSessionNotification)) *wireLoggingReader {
 	return &wireLoggingReader{reader: reader, buffer: newWireLogBuffer("recv", logger, onSessionUpdate)}
 }
 
@@ -69,9 +67,10 @@ func (r *wireLoggingReader) Read(p []byte) (int, error) {
 }
 
 type wireLogBuffer struct {
-	direction string
-	logger    logger
-	onUpdate  func(ExtendedSessionNotification)
+	direction             string
+	logger                logger
+	onUpdate              func(ExtendedSessionNotification)
+	onRequest, onResponse func(string)
 
 	mu  sync.Mutex
 	buf []byte
@@ -102,14 +101,12 @@ func (b *wireLogBuffer) append(chunk []byte) {
 
 func (b *wireLogBuffer) logLine(line []byte) {
 	type wireEnvelope struct {
-		Method string          `json:"method,omitempty"`
-		ID     json.RawMessage `json:"id,omitempty"`
-		Params json.RawMessage `json:"params,omitempty"`
-		Result json.RawMessage `json:"result,omitempty"`
-		Error  *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error,omitempty"`
+		JSONRPC string            `json:"jsonrpc"`
+		Method  string            `json:"method,omitempty"`
+		ID      json.RawMessage   `json:"id,omitempty"`
+		Params  json.RawMessage   `json:"params,omitempty"`
+		Result  json.RawMessage   `json:"result,omitempty"`
+		Error   *acp.RequestError `json:"error,omitempty"`
 	}
 
 	var env wireEnvelope
@@ -149,10 +146,16 @@ func (b *wireLogBuffer) logLine(line []byte) {
 	switch {
 	case env.Method != "" && len(env.ID) > 0:
 		kind = "request"
+		if b.onRequest != nil {
+			b.onRequest(string(env.ID))
+		}
 	case env.Method != "":
 		kind = "notification"
 	case len(env.ID) > 0:
 		kind = "response"
+		if b.onResponse != nil {
+			b.onResponse(string(env.ID))
+		}
 	}
 
 	if !b.logger.enabled(levelTrace) {

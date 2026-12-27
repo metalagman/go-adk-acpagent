@@ -16,8 +16,8 @@ jobs:
         run: go test -v -race ./...
       - name: Coverage
         run: |
-          go test . ./acperror -coverprofile=coverage.out
+          go test . ./acperror ./stdio ./remote -coverpkg=.,./acperror,./stdio,./remote -coverprofile=coverage.out
           go tool cover -func=coverage.out
-          awk 'NR>1 && $NF==0 {print}' coverage.out
+          awk 'NR>1 {hits[$1]+=$NF; line[$1]=$0} END {for (k in hits) if (!hits[k]) print line[k]}' coverage.out
           coverage="$(go tool cover -func=coverage.out | awk '/^total:/ {sub(/%/, "", $3); print $3}')"
           awk -v coverage="$coverage" 'BEGIN { if (coverage < 95.0) exit 1 }'

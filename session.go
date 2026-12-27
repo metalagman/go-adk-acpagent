@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -82,13 +80,13 @@ const (
 	// The agent also records itself under "owner" and keeps the sessions of
 	// other agents that shared this ADK session under "parked". An agent never
 	// resumes a session id that another agent created; it resumes the one parked
-	// for it, or starts a new session. A state without "owner" belongs to the
-	// current agent.
+	// for it, or starts a new session. An unowned ID is never resumed.
+	// v2 IDs under "acp_session" remain untouched.
 	//
 	// This state is the source of truth for ACP session identity. If the ADK
 	// session is deleted, this state is deleted with it and no in-memory ACP
 	// session binding is reused.
-	SessionStateKey = "acp_session"
+	SessionStateKey = "acp_session_v3"
 	// PlanStateKey is the ADK session-state key used for ACP plan snapshots.
 	//
 	// Each ACP session/update.plan notification is projected into
@@ -750,7 +748,7 @@ func (a *Agent) resolveSessionConfigForSession(sess session.Session) (acpSession
 		return acpSessionConfig{}, errors.New("adk session is required")
 	}
 	cfg := acpSessionConfig{
-		cwd:                 strings.TrimSpace(a.workingDir),
+		cwd:                 a.workingDir,
 		desiredConfigValues: cloneSessionConfigValues(a.sessionConfig),
 	}
 	rawCWD, err := sess.State().Get(CWDStateKey)
@@ -763,7 +761,7 @@ func (a *Agent) resolveSessionConfigForSession(sess session.Session) (acpSession
 		if !ok {
 			return acpSessionConfig{}, fmt.Errorf("adk session state %q must be a string; got %T", CWDStateKey, rawCWD)
 		}
-		cfg.cwd = strings.TrimSpace(cwd)
+		cfg.cwd = cwd
 	}
 
 	rawState, err := sess.State().Get(SessionStateKey)
@@ -834,21 +832,10 @@ func normalizeACPConfigCWD(cfg acpSessionConfig) (acpSessionConfig, error) {
 		cfg.metaJSON = string(metaJSON)
 	}
 
-	if cfg.cwd == "" {
+	if strings.TrimSpace(cfg.cwd) == "" {
 		return acpSessionConfig{}, fmt.Errorf("acp session cwd is empty")
 	}
-	absCWD, err := filepath.Abs(cfg.cwd)
-	if err != nil {
-		return acpSessionConfig{}, fmt.Errorf("resolve acp session cwd %q: %w", cfg.cwd, err)
-	}
-	info, err := os.Stat(absCWD)
-	if err != nil {
-		return acpSessionConfig{}, fmt.Errorf("stat acp session cwd %q: %w", absCWD, err)
-	}
-	if !info.IsDir() {
-		return acpSessionConfig{}, fmt.Errorf("acp session cwd %q is not a directory", absCWD)
-	}
-	cfg.cwd = absCWD
+	// Only the agent host can resolve or validate the caller-supplied path.
 	return cfg, nil
 }
 

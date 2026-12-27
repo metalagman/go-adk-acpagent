@@ -5,76 +5,22 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"os"
-	"os/exec"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/go-cmp/cmp"
+	"github.com/metalagman/go-adk-acpagent/v3/stdio"
 	"google.golang.org/adk/v2/session"
 )
-
-func TestNewClientProcessEnvironment(t *testing.T) {
-	t.Setenv("ACPAGENT_INHERITED", "from-parent")
-
-	tests := []struct {
-		name        string
-		environment []string
-		want        []string
-		wantAbsent  string
-	}{
-		{
-			name: "nil inherits parent",
-			want: []string{"ACPAGENT_INHERITED=from-parent"},
-		},
-		{
-			name:        "exact environment",
-			environment: []string{"ACPAGENT_EXACT=value", "ACPAGENT_EMPTY="},
-			want:        []string{"ACPAGENT_EXACT=value", "ACPAGENT_EMPTY="},
-			wantAbsent:  "ACPAGENT_INHERITED=from-parent",
-		},
-		{
-			name:        "explicit empty",
-			environment: []string{},
-			wantAbsent:  "ACPAGENT_INHERITED=from-parent",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dumpPath := t.TempDir() + "/environment"
-			client, err := NewClient(t.Context(), ClientConfig{
-				Command:     []string{os.Args[0], "-test.run=^TestACPHelperProcess$", "--", "--acp-helper", "--env-dump=" + dumpPath},
-				Environment: tt.environment,
-			})
-			if err != nil {
-				t.Fatalf("NewClient() error = %v", err)
-			}
-			defer closeTestCloser(t, client)
-
-			got := waitForEnvironmentDump(t, dumpPath)
-			for _, want := range tt.want {
-				if !slices.Contains(got, want) {
-					t.Errorf("child environment missing %q: %q", want, got)
-				}
-			}
-			if tt.wantAbsent != "" && slices.Contains(got, tt.wantAbsent) {
-				t.Errorf("child environment unexpectedly contains %q: %q", tt.wantAbsent, got)
-			}
-			if tt.environment != nil && len(got) != len(tt.environment) {
-				t.Errorf("child environment = %q, want exact %q", got, tt.environment)
-			}
-		})
-	}
-}
 
 func TestNewClientDoesNotLogEnvironment(t *testing.T) {
 	const secretValue = "do-not-log-environment-value"
 	var logs testLogBuffer
-	client, err := NewClient(t.Context(), ClientConfig{
+	client, err := newTestClient(t.Context(), testClientConfig{
 		Command:     []string{os.Args[0], "-test.run=^TestACPHelperProcess$", "--", "--acp-helper"},
 		Environment: []string{"ACPAGENT_SECRET=" + secretValue},
 		Logger:      slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
@@ -85,27 +31,6 @@ func TestNewClientDoesNotLogEnvironment(t *testing.T) {
 	closeTestCloser(t, client)
 	if strings.Contains(logs.String(), secretValue) {
 		t.Fatalf("logs contain environment value: %s", logs.String())
-	}
-}
-
-func waitForEnvironmentDump(t *testing.T, path string) []string {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		data, err := os.ReadFile(path)
-		if err == nil {
-			if len(data) == 0 {
-				return []string{}
-			}
-			return strings.Split(string(data), "\n")
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("read child environment: %v", err)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for child environment: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -197,20 +122,6 @@ func TestClientPromptWithContentValidation(t *testing.T) {
 	_, _, err := client.PromptWithContent(t.Context(), "session-1", []acp.ContentBlock{acp.ImageBlock("aW1hZ2U=", "image/png")})
 	if !errors.Is(err, ErrPromptCapabilityUnsupported) {
 		t.Fatalf("PromptWithContent(unsupported image) error = %v, want ErrPromptCapabilityUnsupported", err)
-	}
-}
-
-func TestClientCloseErrorHelpers(t *testing.T) {
-	t.Parallel()
-
-	if !isBenignStdinCloseErr(os.ErrClosed) {
-		t.Fatal("isBenignStdinCloseErr(os.ErrClosed) = false, want true")
-	}
-	if !isBenignStdinCloseErr(errors.New("file already closed")) {
-		t.Fatal("isBenignStdinCloseErr(file already closed) = false, want true")
-	}
-	if isBenignStdinCloseErr(errors.New("broken pipe")) {
-		t.Fatal("isBenignStdinCloseErr(broken pipe) = true, want false")
 	}
 }
 
@@ -321,20 +232,32 @@ func TestRequestPermissionFallbacks(t *testing.T) {
 func TestClientConstructorValidationFailures(t *testing.T) {
 	t.Parallel()
 
-	if _, err := NewClient(t.Context(), ClientConfig{}); err == nil || !strings.Contains(err.Error(), "acp command is required") {
-		t.Fatalf("NewClient(empty command) error = %v, want command required", err)
+	if _, err := NewClient(t.Context(), nil, ClientConfig{}); err == nil {
+		t.Fatal("NewClient accepted a nil stream")
 	}
-
-	if _, err := NewClient(t.Context(), ClientConfig{Command: []string{"/definitely/missing/acp-agent"}}); err == nil || !strings.Contains(err.Error(), "start acp process") {
-		t.Fatalf("NewClient(missing executable) error = %v, want start error", err)
+	conn, peer := net.Pipe()
+	defer func() { _ = conn.Close(); _ = peer.Close() }()
+	stream := &countedStream{Conn: conn}
+	var nilCtx context.Context
+	if _, err := NewClient(nilCtx, stream, ClientConfig{}); err == nil {
+		t.Fatal("NewClient accepted a nil context")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := NewClient(ctx, stream, ClientConfig{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("NewClient(cancelled context) error = %v", err)
+	}
+	if got := stream.closes.Load(); got != 0 {
+		t.Fatalf("failed constructor closed caller-owned stream %d times", got)
 	}
 }
 
 func TestAgentConstructorClosesClientAfterMCPConversionFailure(t *testing.T) {
 	t.Parallel()
 
-	_, err := NewWithContext(t.Context(), Config{
-		Command:    helperCommand(t),
+	_, err := New(t.Context(), Config{
+		Name:       testAgentName,
+		Dial:       stdio.Command{Args: helperCommand(t)}.Dial,
 		WorkingDir: t.TempDir(),
 		MCPServers: map[string]MCPServerConfig{
 			"bad": {Type: MCPServerTypeStdio},
@@ -785,37 +708,18 @@ func TestClientWireAndIdleHelpers(t *testing.T) {
 func TestCloseClientAfterError(t *testing.T) {
 	t.Parallel()
 
-	closed := make(chan struct{})
-	close(closed)
-	client := &Client{
-		stdin:        testWriteCloser{},
-		closed:       closed,
-		logger:       newLogger(nil, ""),
-		dispatchDone: make(chan struct{}),
-	}
 	baseErr := errors.New("initialize failed")
-	if err := closeClientAfterError(client, baseErr, "close failed"); !errors.Is(err, baseErr) {
-		t.Fatalf("closeClientAfterError(clean close) error = %v, want base error", err)
+	client, _, _ := newPipeClient(t, t.Context(), nil)
+	if err := closeClientAfterError(client, baseErr, "close failed"); err != baseErr {
+		t.Fatalf("clean close returned %v, want original error", err)
 	}
-
-	client = &Client{
-		stdin:        testWriteCloser{},
-		closed:       closed,
-		closeErr:     errors.New("wait failed"),
-		logger:       newLogger(nil, ""),
-		dispatchDone: make(chan struct{}),
-	}
+	closeErr := errors.New("stream cleanup failure")
+	client, _, _ = newPipeClient(t, t.Context(), closeErr)
 	err := closeClientAfterError(client, baseErr, "close failed")
-	if !errors.Is(err, baseErr) || !strings.Contains(err.Error(), "close failed") {
-		t.Fatalf("closeClientAfterError(close error) = %v, want joined base and close errors", err)
+	if !errors.Is(err, baseErr) || !errors.Is(err, closeErr) || !strings.Contains(err.Error(), "close failed") {
+		t.Fatalf("closeClientAfterError = %v, want joined base and close errors", err)
 	}
 }
-
-type testWriteCloser struct{}
-
-func (testWriteCloser) Write(p []byte) (int, error) { return len(p), nil }
-
-func (testWriteCloser) Close() error { return nil }
 
 type errorWriter struct{}
 
@@ -828,16 +732,10 @@ func (errorReader) Read([]byte) (int, error) { return 0, errors.New("read failed
 func TestAgentCloseWrapsClientError(t *testing.T) {
 	t.Parallel()
 
-	closed := make(chan struct{})
-	close(closed)
-	a := &Agent{cancelLifecycle: func() {}, initializationGate: make(chan struct{}, 1), client: &Client{
-		stdin:        testWriteCloser{},
-		closed:       closed,
-		closeErr:     errors.New("wait failed"),
-		logger:       newLogger(nil, ""),
-		dispatchDone: make(chan struct{}),
-	}}
-	if err := a.Close(); err == nil || !strings.Contains(err.Error(), "close acp client") {
+	closeErr := errors.New("stream cleanup failure")
+	client, _, _ := newPipeClient(t, t.Context(), closeErr)
+	a := &Agent{cancelLifecycle: func() {}, initializationGate: make(chan struct{}, 1), client: client}
+	if err := a.Close(); !errors.Is(err, closeErr) || !strings.Contains(err.Error(), "close acp client") {
 		t.Fatalf("Agent.Close() error = %v, want wrapped client close error", err)
 	}
 }
@@ -862,77 +760,5 @@ func TestRequestErrorAndEncodingHelpers(t *testing.T) {
 	}
 	if data, err := decodeBase64(""); err == nil || data != nil {
 		t.Fatalf("decodeBase64(empty) = (%v, %v), want nil error", data, err)
-	}
-}
-
-func TestClientWaitLoopOutcomes(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name      string
-		command   []string
-		ctx       context.Context
-		closing   bool
-		wantError bool
-		wantEOF   bool
-	}{
-		{name: "success", command: []string{"sh", "-c", "exit 0"}, ctx: t.Context(), wantEOF: true},
-		{name: "process error", command: []string{"sh", "-c", "exit 7"}, ctx: t.Context(), wantError: true},
-		{name: "closing error", command: []string{"sh", "-c", "exit 7"}, ctx: t.Context(), closing: true, wantEOF: true},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			client := newWaitLoopTestClient(t, tc.ctx, tc.command...)
-			client.closing.Store(tc.closing)
-			client.waitLoop()
-			if tc.wantEOF {
-				if !errors.Is(client.closeErr, io.EOF) {
-					t.Fatalf("closeErr = %v, want EOF", client.closeErr)
-				}
-			} else if tc.wantError {
-				if client.closeErr == nil || !strings.Contains(client.closeErr.Error(), "acp process exit") {
-					t.Fatalf("closeErr = %v, want process exit error", client.closeErr)
-				}
-			}
-		})
-	}
-
-	ctx, cancel := context.WithCancel(t.Context())
-	client := newWaitLoopTestClient(t, ctx, "sh", "-c", "exit 7")
-	cancel()
-	client.waitLoop()
-	if !errors.Is(client.closeErr, context.Canceled) {
-		t.Fatalf("closeErr = %v, want context canceled", client.closeErr)
-	}
-}
-
-func TestClientCloseKillsRunningProcess(t *testing.T) {
-	t.Parallel()
-
-	client := newWaitLoopTestClient(t, t.Context(), "sh", "-c", "sleep 5")
-	client.stdin = testWriteCloser{}
-	go client.waitLoop()
-	if err := client.Close(); err != nil {
-		t.Fatalf("Close() error = %v, want nil", err)
-	}
-}
-
-func newWaitLoopTestClient(t *testing.T, ctx context.Context, command ...string) *Client {
-	t.Helper()
-	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("cmd.Start() error = %v", err)
-	}
-	dispatchDone := make(chan struct{})
-	close(dispatchDone)
-	return &Client{
-		ctx:             ctx,
-		cmd:             cmd,
-		stdin:           testWriteCloser{},
-		logger:          newLogger(nil, ""),
-		activeBySession: map[acp.SessionId]*activePrompt{},
-		closed:          make(chan struct{}),
-		dispatchDone:    dispatchDone,
 	}
 }

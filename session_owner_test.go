@@ -3,12 +3,12 @@ package acpagent
 import (
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/metalagman/go-adk-acpagent/v3/stdio"
 	"google.golang.org/adk/v2/agent"
 	runnerpkg "google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/session"
@@ -27,13 +27,13 @@ func fixedParkTime(t *testing.T) string {
 
 func newOwnedTestAgent(t *testing.T, name string, env map[string]string) *Agent {
 	t.Helper()
-	a, err := NewWithContext(t.Context(), Config{
+	a, err := New(t.Context(), Config{
+		Dial:       stdio.Command{Args: helperCommandWithEnv(t, env)}.Dial,
 		Name:       name,
-		Command:    helperCommandWithEnv(t, env),
 		WorkingDir: t.TempDir(),
 	})
 	if err != nil {
-		t.Fatalf("NewWithContext(%s) error = %v", name, err)
+		t.Fatalf("New(%s) error = %v", name, err)
 	}
 	return a
 }
@@ -48,7 +48,7 @@ func newStateContext(t *testing.T, state map[string]any) testInvocationContext {
 	return testInvocationContext{Context: t.Context(), session: created.Session}
 }
 
-func TestResolveSessionConfigHonorsSessionOwner(t *testing.T) {
+func TestResolveSessionConfigHonorsName(t *testing.T) {
 	a := newOwnedTestAgent(t, "claude", nil)
 	defer closeTestCloser(t, a)
 	me := a.ownerID()
@@ -60,9 +60,12 @@ func TestResolveSessionConfigHonorsSessionOwner(t *testing.T) {
 		wantValue int
 	}{
 		{
-			name:   "legacy state without owner belongs to the current agent",
-			state:  map[string]any{"session_id": "legacy-1"},
-			wantID: "legacy-1",
+			name:  "missing owner",
+			state: map[string]any{"session_id": "legacy-1"},
+		},
+		{
+			name:  "empty owner",
+			state: map[string]any{"session_id": "unknown", "owner": ""},
 		},
 		{
 			name:   "own session",
@@ -152,27 +155,6 @@ func TestOwnedStateParksForeignSessionAndRestoresOwn(t *testing.T) {
 	again := codex.ownedState(ctx.session, map[string]any{"session_id": "codex-1"})
 	if diff := cmp.Diff(back, again); diff != "" {
 		t.Fatalf("stamping is not idempotent (-want +got):\n%s", diff)
-	}
-}
-
-func TestUnnamedAgentsWithDifferentBackendsAreDistinctOwners(t *testing.T) {
-	first := newOwnedTestAgent(t, "", map[string]string{"GO_SUPPORT_SESSION_RESUME": "1"})
-	defer closeTestCloser(t, first)
-	second := newOwnedTestAgent(t, "", map[string]string{"GO_SUPPORT_SESSION_RESUME": "1", "GO_FAIL_RESUME_QUERY_CLOSED": "1"})
-	defer closeTestCloser(t, second)
-	if first.Name() != second.Name() {
-		t.Fatalf("names differ (%q, %q): the test needs the default name", first.Name(), second.Name())
-	}
-	if first.ownerID() == second.ownerID() {
-		t.Fatalf("agents with different backends share the owner %q", first.ownerID())
-	}
-	state := map[string]any{"session_id": "x", "owner": first.ownerID(), "attachment_indeterminate": true}
-	cfg, err := second.resolveSessionConfig(newStateContext(t, map[string]any{SessionStateKey: state, CWDStateKey: t.TempDir()}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.sessionID != "" || cfg.attachmentIndeterminate {
-		t.Fatalf("a different backend adopted session %q (indeterminate=%v)", cfg.sessionID, cfg.attachmentIndeterminate)
 	}
 }
 
@@ -370,32 +352,6 @@ func TestParkedSessionsAreBounded(t *testing.T) {
 	}
 }
 
-func TestOwnerIdentityCoversNameCommandAndEnvironment(t *testing.T) {
-	command := []string{"agent", "acp"}
-	base := agentOwnerKey("same", command, []string{"HOME=/a"}, "/work")
-	if base != agentOwnerKey("same", command, []string{"HOME=/a"}, "/work") {
-		t.Fatal("the identity must be stable")
-	}
-	if base == agentOwnerKey("same", command, []string{"HOME=/b"}, "/work") {
-		t.Fatal("agents with another environment must be distinct owners")
-	}
-	if base == agentOwnerKey("same", command, []string{"HOME=/a"}, "/other") {
-		t.Fatal("agents with another working directory must be distinct owners")
-	}
-	if base == agentOwnerKey("same", []string{"agent", "acp", "--x"}, []string{"HOME=/a"}, "/work") {
-		t.Fatal("agents with another command must be distinct owners")
-	}
-	if base == agentOwnerKey("other", command, []string{"HOME=/a"}, "/work") {
-		t.Fatal("agents with another name must be distinct owners")
-	}
-	if agentOwnerKey("same", command, []string{"B=2", "A=1"}, "/work") != agentOwnerKey("same", command, []string{"A=1", "B=2"}, "/work") {
-		t.Fatal("the order of environment entries must not matter")
-	}
-	if strings.Contains(base, "/a") {
-		t.Fatalf("the identity must not contain the environment: %q", base)
-	}
-}
-
 func TestNonStringOwnerErrorNamesTheOwnerField(t *testing.T) {
 	a := newOwnedTestAgent(t, "me", nil)
 	defer closeTestCloser(t, a)
@@ -410,237 +366,102 @@ func TestNonStringOwnerErrorNamesTheOwnerField(t *testing.T) {
 
 func newBackendAgent(t *testing.T, workingDir string, environment []string) *Agent {
 	t.Helper()
-	a, err := NewWithContext(t.Context(), Config{
-		Name:        "provider",
-		Command:     helperCommandWithEnv(t, nil),
-		Environment: environment,
-		WorkingDir:  workingDir,
+	a, err := New(t.Context(), Config{
+		Dial:       stdio.Command{Args: helperCommandWithEnv(t, nil), Env: environment}.Dial,
+		Name:       "provider",
+		WorkingDir: workingDir,
 	})
 	if err != nil {
-		t.Fatalf("NewWithContext() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
 	return a
 }
 
-func TestSameNameAndCommandWithAnotherProfileIsADifferentOwner(t *testing.T) {
-	dir := t.TempDir()
-	profileA := newBackendAgent(t, dir, []string{"PATH=" + os.Getenv("PATH"), "CODEX_HOME=/profiles/a"})
-	defer closeTestCloser(t, profileA)
-	profileB := newBackendAgent(t, dir, []string{"PATH=" + os.Getenv("PATH"), "CODEX_HOME=/profiles/b"})
-	defer closeTestCloser(t, profileB)
-	if profileA.Name() != profileB.Name() {
-		t.Fatalf("names differ: %q, %q", profileA.Name(), profileB.Name())
-	}
-	if profileA.ownerID() == profileB.ownerID() {
-		t.Fatalf("identical name and command with another CODEX_HOME share the owner %q", profileA.ownerID())
-	}
-
-	state := map[string]any{"session_id": "profile-a-session", "owner": profileA.ownerID()}
-	cfg, err := profileB.resolveSessionConfig(newStateContext(t, map[string]any{SessionStateKey: state, CWDStateKey: t.TempDir()}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.sessionID != "" {
-		t.Fatalf("profile B resumed the session %q of profile A", cfg.sessionID)
-	}
-}
-
-func TestSameNameAndCommandInAnotherWorkingDirectoryIsADifferentOwner(t *testing.T) {
-	first := newBackendAgent(t, t.TempDir(), nil)
+func TestNameIsStableAcrossProfileAndDirectoryChanges(t *testing.T) {
+	first := newBackendAgent(t, t.TempDir(), []string{"CODEX_HOME=/profiles/a"})
 	defer closeTestCloser(t, first)
-	second := newBackendAgent(t, t.TempDir(), nil)
+	second := newBackendAgent(t, t.TempDir(), []string{"CODEX_HOME=/profiles/b"})
 	defer closeTestCloser(t, second)
-	if first.ownerID() == second.ownerID() {
-		t.Fatalf("identical name and command in another working directory share the owner %q", first.ownerID())
+	if first.ownerID() != "provider" || second.ownerID() != first.ownerID() {
+		t.Fatalf("owners = %q and %q, want provider", first.ownerID(), second.ownerID())
+	}
+	state := map[string]any{"session_id": "saved", "owner": first.ownerID()}
+	cfg, err := second.resolveSessionConfig(newStateContext(t, map[string]any{SessionStateKey: state}))
+	if err != nil || cfg.sessionID != "saved" {
+		t.Fatalf("same name after restart: sessionID = %q, err = %v", cfg.sessionID, err)
 	}
 }
 
-func TestInheritedEnvironmentIsPartOfTheOwnerIdentity(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("CODEX_HOME", "/profiles/a")
-	profileA := newBackendAgent(t, dir, nil)
-	defer closeTestCloser(t, profileA)
-	t.Setenv("CODEX_HOME", "/profiles/b")
-	profileB := newBackendAgent(t, dir, nil)
-	defer closeTestCloser(t, profileB)
+func TestV2HistoryStartsFreshAndResumesOnlyV3(t *testing.T) {
+	for _, owner := range []string{"", "provider", "other"} {
+		t.Run("old-owner-"+owner, func(t *testing.T) {
+			legacy := map[string]any{
+				"session_id": "legacy-live",
+				"parked":     map[string]any{"provider": map[string]any{"session_id": "legacy-parked"}},
+			}
+			if owner != "" {
+				legacy["owner"] = owner
+			}
+			svc := session.InMemoryService()
+			created, err := svc.Create(t.Context(), &session.CreateRequest{
+				AppName: "upgrade", UserID: "u", State: map[string]any{"acp_session": legacy},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := session.NewEvent(t.Context(), "v2-history")
+			old.Author = "user"
+			old.Content = genai.NewContentFromText("previous turn", genai.RoleUser)
+			if err := svc.AppendEvent(t.Context(), created.Session, old); err != nil {
+				t.Fatal(err)
+			}
 
-	if profileA.Name() != profileB.Name() {
-		t.Fatalf("names differ: %q, %q", profileA.Name(), profileB.Name())
-	}
-	if profileA.ownerID() == profileB.ownerID() {
-		t.Fatalf("agents inheriting different CODEX_HOME values share owner %q", profileA.ownerID())
-	}
-	state := map[string]any{"session_id": "profile-a-session", "owner": profileA.ownerID()}
-	cfg, err := profileB.resolveSessionConfig(newStateContext(t, map[string]any{SessionStateKey: state, CWDStateKey: t.TempDir()}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.sessionID != "" {
-		t.Fatalf("the profile inheriting another CODEX_HOME resumed the session %q", cfg.sessionID)
-	}
-}
-
-func TestLaunchSpecificVariablesDoNotChangeTheOwnerIdentity(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOSTNAME", "container-1")
-	t.Setenv("PWD", "/somewhere")
-	first := newBackendAgent(t, dir, nil)
-	defer closeTestCloser(t, first)
-	t.Setenv("HOSTNAME", "container-2")
-	t.Setenv("PWD", "/elsewhere")
-	second := newBackendAgent(t, dir, nil)
-	defer closeTestCloser(t, second)
-	if first.ownerID() != second.ownerID() {
-		t.Fatalf("a restart in another container changed the owner: %q vs %q", first.ownerID(), second.ownerID())
-	}
-}
-
-func TestOneEnvironmentSnapshotFeedsTheSubprocessAndTheIdentity(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("CODEX_HOME", "/profiles/snapshot")
-	inherited := newBackendAgent(t, dir, nil)
-	defer closeTestCloser(t, inherited)
-	if inherited.clientConfig.Environment == nil {
-		t.Fatal("an agent without an explicit environment must hand its subprocess the snapshot")
-	}
-	if !slices.Contains(inherited.clientConfig.Environment, "CODEX_HOME=/profiles/snapshot") {
-		t.Fatal("the subprocess environment is not the snapshot the identity was computed from")
-	}
-	want := agentOwnerKey(inherited.Name(), inherited.clientConfig.Command, inherited.clientConfig.Environment, dir)
-	if inherited.ownerID() != want {
-		t.Fatalf("the identity %q was not computed from the subprocess environment (%q)", inherited.ownerID(), want)
-	}
-
-	explicit := []string{"ONLY=this"}
-	exact := newBackendAgent(t, dir, explicit)
-	defer closeTestCloser(t, exact)
-	if !slices.Equal(exact.clientConfig.Environment, explicit) {
-		t.Fatalf("an explicit environment must stay exact, got %v", exact.clientConfig.Environment)
-	}
-}
-
-func TestInheritedEnvironmentSnapshotCarriesThePWDOfTheWorkingDirectory(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("PWD", "/the/parent/directory")
-	inherited := newBackendAgent(t, dir, nil)
-	defer closeTestCloser(t, inherited)
-
-	var pwd []string
-	for _, entry := range inherited.clientConfig.Environment {
-		if strings.HasPrefix(entry, "PWD=") {
-			pwd = append(pwd, entry)
-		}
-	}
-	if !slices.Equal(pwd, []string{"PWD=" + dir}) {
-		t.Fatalf("the subprocess must get PWD of its working directory, got %v", pwd)
-	}
-
-	explicit := newBackendAgent(t, dir, []string{"ONLY=this"})
-	defer closeTestCloser(t, explicit)
-	if !slices.Equal(explicit.clientConfig.Environment, []string{"ONLY=this"}) {
-		t.Fatalf("an explicit environment must not get a PWD, got %v", explicit.clientConfig.Environment)
-	}
-}
-
-func TestOwnerIdentityIgnoresOnlyLaunchSpecificVariables(t *testing.T) {
-	command := []string{"agent", "acp"}
-	base := []string{"CODEX_HOME=/a", "HOME=/home/me"}
-	want := agentOwnerKey("n", command, base, "/w")
-	for _, volatile := range []string{
-		"HOSTNAME=x", "PWD=/y", "SHLVL=3", "TERM=xterm", "TMUX=/tmp/tmux-1/default,1,0", "INVOCATION_ID=abc",
-		"JOURNAL_STREAM=8:1", "XPC_SERVICE_NAME=foo", "XPC_FLAGS=0x0", "SSH_CONNECTION=1.2.3.4 5 6.7.8.9 22", "TERM_SESSION_ID=w0",
-	} {
-		if got := agentOwnerKey("n", command, append(slices.Clone(base), volatile), "/w"); got != want {
-			t.Errorf("%s changed the identity", volatile)
-		}
-	}
-	// Names are case sensitive, so these are other variables and count.
-	if agentOwnerKey("n", command, append(slices.Clone(base), "hostname=x"), "/w") == want {
-		t.Error("a variable that only looks like a launch-specific one was ignored")
-	}
-	if agentOwnerKey("n", command, append(slices.Clone(base), "CODEX_PROFILE=work"), "/w") == want {
-		t.Error("an ordinary variable was ignored")
-	}
-}
-
-func TestOwnerIdentityUsesTheLastValueOfARepeatedVariable(t *testing.T) {
-	command := []string{"agent", "acp"}
-	first := agentOwnerKey("n", command, []string{"A=1", "A=2"}, "/w")
-	second := agentOwnerKey("n", command, []string{"A=2", "A=1"}, "/w")
-	if first == second {
-		t.Fatal("environments that end up with a different value for A must be different owners")
-	}
-	if agentOwnerKey("n", command, []string{"A=0", "A=2"}, "/w") != first {
-		t.Fatal("only the last value of a repeated variable counts")
-	}
-}
-
-func TestSessionOwnerPinsTheIdentity(t *testing.T) {
-	dir := t.TempDir()
-	build := func(environment []string, owner string) *Agent {
-		a, err := NewWithContext(t.Context(), Config{
-			Name:         "provider",
-			Command:      helperCommandWithEnv(t, nil),
-			Environment:  environment,
-			WorkingDir:   dir,
-			SessionOwner: owner,
+			log := t.TempDir() + "/methods"
+			run := func(text string) {
+				t.Helper()
+				a := newOwnedTestAgent(t, "provider", map[string]string{
+					"GO_SUPPORT_SESSION_RESUME":   "1",
+					"GO_EXPECT_RESUME_SESSION_ID": "fresh-v3",
+					"GO_FORCE_NEW_SESSION_ID":     "fresh-v3",
+					"GO_CURRENT_SESSION_MODEL":    "model-a",
+					"GO_METHOD_LOG":               log,
+				})
+				defer closeTestCloser(t, a)
+				current, err := svc.Get(t.Context(), &session.GetRequest{AppName: "upgrade", UserID: "u", SessionID: created.Session.ID()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Cold inspection only resumes verified v3 sessions.
+				a.SessionControl().Inspect(t.Context(), current.Session)
+				r, err := runnerpkg.New(runnerpkg.Config{AppName: "upgrade", Agent: a, SessionService: svc})
+				if err != nil {
+					t.Fatal(err)
+				}
+				collectFinalTextAndSessionState(t, r.Run(t.Context(), "u", created.Session.ID(), genai.NewContentFromText(text, genai.RoleUser), agent.RunConfig{}))
+			}
+			run("first v3 turn")
+			methods := mustRead(t, log)
+			if strings.Count(methods, "session/new\n") != 1 || strings.Contains(methods, "session/resume") || strings.Contains(methods, "session/load") {
+				t.Fatalf("expected fresh session on upgrade, methods %q", methods)
+			}
+			run("after restart")
+			methods = mustRead(t, log)
+			if strings.Count(methods, "session/new\n") != 1 || strings.Count(methods, "session/resume\n") != 1 {
+				t.Fatalf("expected resume after restart, methods %q", methods)
+			}
+			stored, err := svc.Get(t.Context(), &session.GetRequest{AppName: "upgrade", UserID: "u", SessionID: created.Session.ID()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if events := stored.Session.Events(); events.Len() == 0 || extractPromptText(events.At(0).Content) != "previous turn" {
+				t.Fatal("ADK history was lost during upgrade")
+			}
+			if prior, err := stored.Session.State().Get("acp_session"); err != nil || !cmp.Equal(prior, legacy) {
+				t.Fatalf("v2 state changed: %v, err = %v", prior, err)
+			}
+			if live := liveACPState(stored.Session); live["session_id"] != "fresh-v3" || live["owner"] != "provider" || live["parked"] != nil {
+				t.Fatalf("unexpected v3 state: %v", live)
+			}
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return a
-	}
-	first := build([]string{"BUILD_ID=1"}, "  codex-work  ")
-	defer closeTestCloser(t, first)
-	second := build([]string{"BUILD_ID=2"}, "codex-work")
-	defer closeTestCloser(t, second)
-	if first.ownerID() != "codex-work" || second.ownerID() != "codex-work" {
-		t.Fatalf("a configured identity must be used as given (trimmed): %q, %q", first.ownerID(), second.ownerID())
-	}
-	other := build([]string{"BUILD_ID=2"}, "codex-personal")
-	defer closeTestCloser(t, other)
-	if other.ownerID() == first.ownerID() {
-		t.Fatal("different configured identities must stay different owners")
-	}
-	derived := build([]string{"BUILD_ID=2"}, "")
-	defer closeTestCloser(t, derived)
-	if derived.ownerID() == "" || derived.ownerID() == "codex-work" {
-		t.Fatalf("without SessionOwner the identity is derived, got %q", derived.ownerID())
-	}
-}
-
-func TestCredentialRoutingVariablesStayInTheOwnerIdentity(t *testing.T) {
-	command := []string{"agent", "acp"}
-	base := []string{"HOME=/home/me"}
-	want := agentOwnerKey("n", command, base, "/w")
-	for _, routing := range []string{
-		"SSH_AUTH_SOCK=/tmp/agent-b", "SSH_AGENT_PID=4242",
-		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus", "XDG_RUNTIME_DIR=/run/user/1001",
-		"AWS_PROFILE=other", "AWS_SESSION_TOKEN=t", "GITHUB_TOKEN=t", "OPENAI_API_KEY=k",
-	} {
-		if got := agentOwnerKey("n", command, append(slices.Clone(base), routing), "/w"); got == want {
-			t.Errorf("%s does not change the identity, so another account could resume the session", routing)
-		}
-	}
-}
-
-func TestAnotherSSHAgentIsADifferentOwner(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("SSH_AUTH_SOCK", "/tmp/agent-work.sock")
-	work := newBackendAgent(t, dir, nil)
-	defer closeTestCloser(t, work)
-	t.Setenv("SSH_AUTH_SOCK", "/tmp/agent-personal.sock")
-	personal := newBackendAgent(t, dir, nil)
-	defer closeTestCloser(t, personal)
-	if work.ownerID() == personal.ownerID() {
-		t.Fatalf("agents using another ssh agent share owner %q", work.ownerID())
-	}
-	state := map[string]any{"session_id": "work-session", "owner": work.ownerID()}
-	cfg, err := personal.resolveSessionConfig(newStateContext(t, map[string]any{SessionStateKey: state, CWDStateKey: t.TempDir()}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.sessionID != "" {
-		t.Fatalf("the agent with another ssh agent resumed the session %q", cfg.sessionID)
 	}
 }

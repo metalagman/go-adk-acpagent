@@ -2,186 +2,276 @@ package acpagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
-	"os"
-	"os/exec"
-	"strings"
-	"sync"
+	"net"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	acp "github.com/coder/acp-go-sdk"
 )
 
-// TestClientCleanupHelper runs only in subprocesses owned by cleanup tests.
-func TestClientCleanupHelper(t *testing.T) {
-	mode := os.Getenv("GO_ACP_CLEANUP_HELPER")
-	if mode == "" {
-		return
-	}
-	switch mode {
-	case "cooperate":
-		_, _ = os.Stdout.WriteString("ready")
-		_, _ = io.Copy(io.Discard, os.Stdin)
-	case "ignore EOF":
-		_, _ = os.Stdout.WriteString("ready")
-		_, _ = io.Copy(io.Discard, os.Stdin)
-		time.Sleep(time.Minute)
-	case "stderr":
-		_, _ = os.Stdout.WriteString("ready")
-		_, _ = os.Stderr.WriteString("ready")
-	}
-	os.Exit(0)
+type countedStream struct {
+	net.Conn
+	writing  chan struct{}
+	closes   atomic.Int32
+	closeErr error
 }
 
-func TestClientCloseReapsChild(t *testing.T) {
-	t.Parallel()
-	for _, mode := range []string{"cooperate", "ignore EOF"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			client := newCleanupClient(t, mode, io.Discard)
-			start := time.Now()
-			if err := client.Close(); err != nil {
-				t.Fatalf("Close() = %v", err)
-			}
-			if elapsed := time.Since(start); elapsed > 6200*time.Millisecond {
-				t.Fatalf("Close took %v, want <=6.2s", elapsed)
-			}
-			select {
-			case <-client.closed:
-			default:
-				t.Fatal("Close returned before reaping child")
-			}
-			if client.cmd.ProcessState == nil {
-				t.Fatalf("child PID %d has no reaped process state", client.cmd.Process.Pid)
-			}
-			if mode == "cooperate" && !client.cmd.ProcessState.Success() {
-				t.Fatalf("cooperating child was killed: %v", client.cmd.ProcessState)
-			}
-		})
+func (s *countedStream) Write(p []byte) (int, error) {
+	select {
+	case s.writing <- struct{}{}:
+	default:
 	}
+	return s.Conn.Write(p)
+}
+
+func (s *countedStream) Close() error {
+	s.closes.Add(1)
+	return errors.Join(s.Conn.Close(), s.closeErr)
+}
+
+func newPipeClient(t *testing.T, ctx context.Context, closeErr error) (*Client, *countedStream, net.Conn) {
+	t.Helper()
+	conn, peer := net.Pipe()
+	t.Cleanup(func() { _ = peer.Close() })
+	stream := &countedStream{Conn: conn, writing: make(chan struct{}, 1), closeErr: closeErr}
+	client, err := NewClient(ctx, stream, ClientConfig{})
+	if err != nil {
+		_ = conn.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client, stream, peer
 }
 
 func TestClientCloseConcurrent(t *testing.T) {
 	t.Parallel()
-	client := newCleanupClient(t, "ignore EOF", io.Discard)
-	stdin := &countedCleanupStdin{WriteCloser: client.stdin}
-	client.stdin = stdin
-	var wg sync.WaitGroup
-	for range 16 {
-		wg.Go(func() {
-			if err := client.Close(); err != nil {
-				t.Errorf("Close() = %v", err)
+	want := errors.New("stream cleanup failure")
+	client, stream, _ := newPipeClient(t, t.Context(), want)
+	results := make(chan error, 16)
+	for range cap(results) {
+		go func() { results <- client.Close() }()
+	}
+	timeout := time.After(3 * time.Second)
+	for range cap(results) {
+		select {
+		case err := <-results:
+			if !errors.Is(err, want) {
+				t.Fatalf("Close() = %v, want %v", err, want)
 			}
-		})
+		case <-timeout:
+			t.Fatal("concurrent Close stalled")
+		}
 	}
-	wg.Wait()
-	if err := client.Close(); err != nil {
-		t.Fatalf("repeated Close() = %v", err)
-	}
-	if got := stdin.calls.Load(); got != 1 {
-		t.Errorf("stdin closed %d times, want once", got)
+	if !errors.Is(client.Close(), want) || stream.closes.Load() != 1 {
+		t.Fatalf("repeated Close lost the error or closed stream %d times", stream.closes.Load())
 	}
 }
 
-func TestClientCloseBoundsStalledWait(t *testing.T) {
+func TestClientCancelUnblocksInitialize(t *testing.T) {
 	t.Parallel()
-	stderr := &blockedCleanupWriter{started: make(chan struct{}), release: make(chan struct{})}
-	client := newCleanupClient(t, "stderr", stderr)
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(stderr.release) }) }
-	defer release()
-	select {
-	case <-stderr.started:
-	case <-time.After(3 * time.Second):
-		t.Fatal("child did not write stderr")
-	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client, stream, _ := newPipeClient(t, ctx, nil)
 	result := make(chan error, 1)
-	start := time.Now()
-	go func() { result <- closeClientAfterError(client, context.DeadlineExceeded, "cleanup") }()
+	go func() {
+		_, err := client.Initialize(t.Context())
+		result <- err
+	}()
+	// The peer never reads, so the first write blocks while the SDK is reading.
+	select {
+	case <-stream.writing:
+	case <-time.After(3 * time.Second):
+		t.Fatal("initialize did not start")
+	}
+	cancel()
 	select {
 	case err := <-result:
-		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "cleanup timeout") {
-			t.Fatalf("Close() = %v, want cleanup timeout preserving deadline", err)
+		if err == nil {
+			t.Fatal("initialize succeeded without a response")
 		}
-		if elapsed := time.Since(start); elapsed < 5*time.Second || elapsed > 6200*time.Millisecond {
-			t.Errorf("Close took %v, want 5s..6.2s", elapsed)
-		}
-	case <-time.After(6200 * time.Millisecond):
-		t.Fatal("Close did not bound stalled Wait")
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancel did not unblock initialize")
+	}
+	select {
+	case <-client.dispatchDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancel did not stop the dispatcher")
+	}
+	_ = client.Close()
+	if got := stream.closes.Load(); got != 1 {
+		t.Fatalf("stream closed %d times", got)
+	}
+}
+
+func TestClientPeerEOF(t *testing.T) {
+	t.Parallel()
+	client, stream, peer := newPipeClient(t, t.Context(), nil)
+	if err := peer.Close(); err != nil {
+		t.Fatal(err)
 	}
 	select {
 	case <-client.closed:
-		t.Fatal("stalled Wait falsely reported reaped")
-	default:
+	case <-time.After(3 * time.Second):
+		t.Fatal("client did not observe EOF")
 	}
-	// The original waitLoop must finish after the blocked copy is released.
-	release()
-	select {
-	case <-client.closed:
-	case <-time.After(time.Second):
-		t.Fatal("original reaper did not finish")
+	if !errors.Is(client.closeErr, io.EOF) {
+		t.Fatalf("closeErr = %v, want EOF", client.closeErr)
 	}
-	if client.cmd.ProcessState == nil {
-		t.Fatal("reaper lost child process state")
+	if err := client.Close(); err != nil || stream.closes.Load() != 1 {
+		t.Fatalf("Close() after EOF = %v, stream closed %d times", err, stream.closes.Load())
 	}
 }
 
-type countedCleanupStdin struct {
-	io.WriteCloser
-	calls atomic.Int32
+type finalReplyStream struct {
+	net.Conn
 }
 
-func (s *countedCleanupStdin) Close() error { s.calls.Add(1); return s.WriteCloser.Close() }
-
-type cleanupReadyWriter chan struct{}
-
-func (w cleanupReadyWriter) Write(p []byte) (int, error) {
-	close(w)
-	return len(p), nil
+func (s finalReplyStream) Read(buf []byte) (int, error) {
+	n, err := s.Conn.Read(buf)
+	if n > 0 {
+		return n, io.EOF
+	}
+	return n, err
 }
 
-type blockedCleanupWriter struct {
-	started chan struct{}
-	release chan struct{}
-}
-
-func (w *blockedCleanupWriter) Write(p []byte) (int, error) {
-	close(w.started)
-	<-w.release
-	return len(p), nil
-}
-
-func newCleanupClient(t *testing.T, mode string, stderr io.Writer) *Client {
-	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestClientCleanupHelper$")
-	cmd.Env = append(os.Environ(), "GO_ACP_CLEANUP_HELPER="+mode, "GORACE=atexit_sleep_ms=0")
-	stdin, err := cmd.StdinPipe()
+func TestClientReceivesResponseWithEOF(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer func() { _ = peer.Close() }()
+	c, err := NewClient(t.Context(), finalReplyStream{conn}, ClientConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd.Stderr = stderr
-	ready := make(cleanupReadyWriter)
-	cmd.Stdout = ready
-	if err := cmd.Start(); err != nil {
+	defer closeTestCloser(t, c)
+	go func() {
+		defer func() { _ = peer.Close() }()
+		var msg struct{ ID json.RawMessage }
+		if json.NewDecoder(peer).Decode(&msg) != nil {
+			return
+		}
+		reply, _ := json.Marshal(map[string]any{"id": msg.ID, "jsonrpc": "2.0", "result": acp.InitializeResponse{ProtocolVersion: acp.ProtocolVersionNumber}})
+		_, _ = peer.Write(append(reply, '\n'))
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := c.Initialize(ctx); err != nil {
 		t.Fatal(err)
 	}
-	dispatchDone := make(chan struct{})
-	close(dispatchDone)
-	client := &Client{ctx: t.Context(), cmd: cmd, stdin: stdin, logger: newLogger(nil, ""), closed: make(chan struct{}), dispatchDone: dispatchDone}
-	go client.waitLoop()
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
+}
+
+type brokenStream struct{ net.Conn }
+
+func (brokenStream) Write([]byte) (int, error) { return 0, nil }
+func TestClientShortWriteClosesReader(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer func() { _ = peer.Close() }()
+	c, err := NewClient(t.Context(), brokenStream{conn}, ClientConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Initialize(t.Context()); err == nil {
+		t.Fatal("short write succeeded")
+	}
+	select {
+	case <-c.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reader still blocked")
+	}
+	if !errors.Is(c.Close(), io.ErrShortWrite) {
+		t.Fatal("lost write error")
+	}
+}
+
+type delayedWriteStream struct {
+	net.Conn
+	release chan struct{}
+}
+
+func (s delayedWriteStream) Write(p []byte) (int, error) {
+	n, err := s.Conn.Write(p)
+	<-s.release
+	return n, err
+}
+
+func TestClientEOFAfterReplyBeforeWriteReturns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn, peer := net.Pipe()
+		release := make(chan struct{})
+		c, err := NewClient(t.Context(), delayedWriteStream{conn, release}, ClientConfig{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeTestCloser(t, c)
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.Initialize(t.Context())
+			done <- err
+		}()
+		var request struct{ ID json.RawMessage }
+		if err := json.NewDecoder(peer).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.NewEncoder(peer).Encode(map[string]any{
+			"jsonrpc": "2.0", "id": request.ID,
+			"result": acp.InitializeResponse{ProtocolVersion: acp.ProtocolVersionNumber},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_ = peer.Close()
+		synctest.Wait()
+		// Advance virtual time past the old EOF grace period.
+		time.Sleep(time.Second)
+		synctest.Wait()
 		select {
-		case <-client.closed:
-		case <-time.After(3 * time.Second):
-			t.Error("cleanup reaper still pending")
+		case <-c.conn.Done():
+			t.Error("SDK observed EOF before the caller consumed the response")
+		default:
+		}
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatalf("final response lost: %v", err)
 		}
 	})
-	select {
-	case <-ready:
-	case <-time.After(3 * time.Second):
-		t.Fatal("cleanup helper did not become ready")
+}
+
+func TestClientEOFDoesNotWaitForMissingReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _, peer := newPipeClient(t, t.Context(), nil)
+		result := make(chan error, 1)
+		go func() {
+			_, err := c.Initialize(t.Context())
+			result <- err
+		}()
+		if err := json.NewDecoder(peer).Decode(new(json.RawMessage)); err != nil {
+			t.Fatal(err)
+		}
+		_ = peer.Close()
+		synctest.Wait()
+		select {
+		case err := <-result:
+			if err == nil {
+				t.Fatal("initialize succeeded without a response")
+			}
+		default:
+			t.Fatal("EOF did not release the unanswered request")
+		}
+	})
+}
+
+func TestClientRejectedRequestReleasesNextCall(t *testing.T) {
+	c, _, _ := newPipeClient(t, t.Context(), nil)
+	// The SDK can't encode a function and returns before writing a request.
+	if _, err := c.NewSessionWithMeta(t.Context(), "/work", nil, map[string]any{"invalid": func() {}}); err == nil {
+		t.Fatal("invalid metadata accepted")
 	}
-	return client
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Initialize(t.Context()); !errors.Is(err, ErrClientClosed) {
+		t.Fatalf("initialize after Close: %v", err)
+	}
 }

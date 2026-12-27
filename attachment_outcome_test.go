@@ -11,7 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/metalagman/go-adk-acpagent/v2/acperror"
+	"github.com/metalagman/go-adk-acpagent/v3/acperror"
+	"github.com/metalagman/go-adk-acpagent/v3/stdio"
 	adkagent "google.golang.org/adk/v2/agent"
 	runnerpkg "google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/session"
@@ -26,7 +27,14 @@ func TestAttachmentDiagnosticsAreStructural(t *testing.T) {
 	if err := os.Mkdir(cwd, 0700); err != nil {
 		t.Fatal(err)
 	}
-	a, err := NewWithContext(t.Context(), Config{Command: helperCommandWithEnv(t, map[string]string{"GO_PRIVATE_VALUE": argSecret}), WorkingDir: cwd, LazyInitialization: true, SetupTimeout: 5 * time.Second, Logger: testSlogLogger(&logs, slog.LevelDebug)})
+	a, err := New(t.Context(), Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_PRIVATE_VALUE": argSecret})}.Dial,
+		WorkingDir:         cwd,
+		LazyInitialization: true,
+		SetupTimeout:       5 * time.Second,
+		Logger:             testSlogLogger(&logs, slog.LevelDebug),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +77,7 @@ func TestAttachmentDiagnosticsAreStructural(t *testing.T) {
 			t.Fatalf("phase timing=%v", record)
 		}
 	}
-	for _, phase := range []string{"initialization_gate", "process_launch", "initialize", "attachment_preflight", "attachment_pending", "session_new", "post_attach_config"} {
+	for _, phase := range []string{"initialization_gate", "dial", "initialize", "attachment_preflight", "attachment_pending", "session_new", "post_attach_config"} {
 		if !phases[phase] {
 			t.Errorf("missing actual phase %q", phase)
 		}
@@ -126,7 +134,14 @@ func TestAttachmentCancellationKeepsContextAndFence(t *testing.T) {
 			life, cancelLife := context.WithCancelCause(t.Context())
 			privateCause := errors.New("synthetic private cancellation cause")
 			defer cancelLife(privateCause)
-			a, err := NewWithContext(life, Config{Command: helperCommandWithEnv(t, map[string]string{"GO_HANG_METHOD": "session/new", "GO_METHOD_LOG": path}), WorkingDir: t.TempDir(), LazyInitialization: true, SetupTimeout: 5 * time.Second, SessionOwner: "fixture-owner", Logger: testSlogLogger(&logs, slog.LevelDebug)})
+			a, err := New(life, Config{
+				Dial:               stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_HANG_METHOD": "session/new", "GO_METHOD_LOG": path})}.Dial,
+				WorkingDir:         t.TempDir(),
+				LazyInitialization: true,
+				SetupTimeout:       5 * time.Second,
+				Name:               "fixture-owner",
+				Logger:             testSlogLogger(&logs, slog.LevelDebug),
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -238,7 +253,13 @@ func TestPreEndedInvocationDoesNotCreateAmbiguity(t *testing.T) {
 	for _, mode := range []string{"cancel", "deadline"} {
 		t.Run(mode, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "methods")
-			a, err := NewWithContext(t.Context(), Config{Command: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path}), WorkingDir: t.TempDir(), LazyInitialization: true, SetupTimeout: time.Second})
+			a, err := New(t.Context(), Config{
+				Name:               testAgentName,
+				Dial:               stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path})}.Dial,
+				WorkingDir:         t.TempDir(),
+				LazyInitialization: true,
+				SetupTimeout:       time.Second,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -280,7 +301,13 @@ func TestPreEndedInvocationDoesNotCreateAmbiguity(t *testing.T) {
 
 func TestAttachmentConfigFailureDoesNotInitialize(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "methods")
-	a, err := NewWithContext(t.Context(), Config{Command: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path}), WorkingDir: t.TempDir(), LazyInitialization: true, SetupTimeout: 5 * time.Second})
+	a, err := New(t.Context(), Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path})}.Dial,
+		WorkingDir:         t.TempDir(),
+		LazyInitialization: true,
+		SetupTimeout:       5 * time.Second,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +340,14 @@ func TestAttachmentConfigFailureDoesNotInitialize(t *testing.T) {
 
 func TestMissingSessionRecoveryKeepsIndeterminateFence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "methods")
-	a, err := NewWithContext(t.Context(), Config{Command: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path, "GO_FAIL_FIRST_PROMPT_ENTITY_NOT_FOUND": "1", "GO_HANG_SESSION_NEW_AT": "2"}), WorkingDir: t.TempDir(), LazyInitialization: true, SetupTimeout: 100 * time.Millisecond, InitializeTimeout: 5 * time.Second})
+	a, err := New(t.Context(), Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path, "GO_FAIL_FIRST_PROMPT_ENTITY_NOT_FOUND": "1", "GO_HANG_SESSION_NEW_AT": "2"})}.Dial,
+		WorkingDir:         t.TempDir(),
+		LazyInitialization: true,
+		SetupTimeout:       100 * time.Millisecond,
+		InitializeTimeout:  5 * time.Second,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +399,13 @@ func TestMissingSessionRecoveryKeepsIndeterminateFence(t *testing.T) {
 
 func TestPendingIntentCancellationPreventsNewCall(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "methods")
-	a, err := NewWithContext(t.Context(), Config{Command: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path}), WorkingDir: t.TempDir(), LazyInitialization: true, SetupTimeout: 5 * time.Second})
+	a, err := New(t.Context(), Config{
+		Name:               testAgentName,
+		Dial:               stdio.Command{Args: helperCommandWithEnv(t, map[string]string{"GO_METHOD_LOG": path})}.Dial,
+		WorkingDir:         t.TempDir(),
+		LazyInitialization: true,
+		SetupTimeout:       5 * time.Second,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
