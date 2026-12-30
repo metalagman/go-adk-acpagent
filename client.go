@@ -176,7 +176,7 @@ func NewClient(ctx context.Context, stream io.ReadWriteCloser, cfg ClientConfig)
 	wireWriter.buffer.onRequest = c.calls.request
 	wireReader.buffer.onResponse = c.calls.response
 	gatedReader, releaseReader := newConnectionStartReader(wireReader)
-	c.conn = acp.NewClientSideConnection(c, wireWriter, gatedReader)
+	c.conn = acp.NewClientSideConnection(c, capabilityWriter{wireWriter}, gatedReader)
 	c.conn.SetLogger(l.slog())
 	releaseReader()
 

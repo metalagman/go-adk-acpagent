@@ -71,6 +71,7 @@ type wireLogBuffer struct {
 	logger                logger
 	onUpdate              func(ExtendedSessionNotification)
 	onRequest, onResponse func(string)
+	onEnvelope            func(string, string, json.RawMessage, json.RawMessage)
 
 	mu  sync.Mutex
 	buf []byte
@@ -118,6 +119,9 @@ func (b *wireLogBuffer) logLine(line []byte) {
 		return
 	}
 
+	if b.onEnvelope != nil {
+		b.onEnvelope(string(env.ID), env.Method, env.Params, env.Result)
+	}
 	if b.direction == "recv" && b.onUpdate != nil && len(env.Params) > 0 {
 		switch env.Method {
 		case acp.ClientMethodSessionUpdate:

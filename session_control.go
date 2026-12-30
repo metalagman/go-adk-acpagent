@@ -272,7 +272,7 @@ func (c *SessionController) attachFreshSessionHeld(
 	}
 	defer a.client.endSessionOperation(active)
 	valuesToApply := mergeSessionConfigValues(cfg.configValues, cfg.desiredConfigValues)
-	configValues, finalOptions, configErr := a.client.applySessionConfigRequiredWithOptions(
+	configValues, finalOptions, configErr := a.applyRecipe(admission,
 		setup, sessionID, valuesToApply, resp.ConfigOptions, resp.Modes, cfg.desiredConfigValues,
 	)
 	if configErr != nil {
