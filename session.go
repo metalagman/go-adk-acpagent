@@ -275,7 +275,7 @@ func (a *Agent) recoverRemoteSessionHeld(ctx adkagent.InvocationContext, logCtx 
 		if err == nil {
 			attachment := admission.replaceAttachment(cfg.sessionID)
 			started = time.Now()
-			configValues, finalOptions, configErr := a.client.applySessionConfigRequiredWithOptions(
+			configValues, finalOptions, configErr := a.applyRecipe(admission,
 				setup,
 				cfg.sessionID,
 				cfg.desiredConfigValues,
@@ -283,6 +283,13 @@ func (a *Agent) recoverRemoteSessionHeld(ctx adkagent.InvocationContext, logCtx 
 				resumeResp.Modes,
 				cfg.desiredConfigValues,
 			)
+			if configErr != nil && a.strictSessionConfig {
+				admission.invalidateAttachment()
+				if err := a.persistAttachmentOutcome(ctx, cfg, true, yield); err != nil {
+					return remoteSession{}, err
+				}
+				return remoteSession{configError: configErr}, nil
+			}
 			if len(configValues) > 0 {
 				cfg.configValues = withoutModelConfigOptions(configValues, finalOptions)
 			}
@@ -432,12 +439,12 @@ func (a *Agent) createRemoteSession(ctx adkagent.InvocationContext, logCtx conte
 	if a.protectAttachments {
 		bound := cfg
 		bound.sessionID = sessionID
-		if err := a.persistAttachmentOutcome(ctx, bound, false, yield); err != nil {
+		if err := a.persistAttachmentOutcome(ctx, bound, a.strictSessionConfig, yield); err != nil {
 			return remoteSession{}, err
 		}
 	}
 	valuesToApply := mergeSessionConfigValues(cfg.configValues, cfg.desiredConfigValues)
-	configValues, finalOptions, configErr := a.client.applySessionConfigRequiredWithOptions(
+	configValues, finalOptions, configErr := a.applyRecipe(admission,
 		setup,
 		sessionID,
 		valuesToApply,
@@ -445,6 +452,10 @@ func (a *Agent) createRemoteSession(ctx adkagent.InvocationContext, logCtx conte
 		resp.Modes,
 		cfg.desiredConfigValues,
 	)
+	if configErr != nil && a.strictSessionConfig {
+		admission.invalidateAttachment()
+		return remoteSession{configError: configErr}, nil
+	}
 	if len(configValues) > 0 {
 		cfg.configValues = withoutModelConfigOptions(configValues, finalOptions)
 	}

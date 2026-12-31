@@ -52,6 +52,8 @@ type Config struct {
 	// after session/new or session/resume. Configured values take precedence
 	// over persisted values with the same option ID.
 	SessionConfig []SessionConfigValue
+	// StrictSessionConfig replays only explicit options and verifies the complete result before prompting.
+	StrictSessionConfig bool
 	// DesiredModel is an optional semantic model preference. It is matched to
 	// the ACP option categorized as Model, never to a literal option ID. A
 	// non-nil blank value is invalid.
@@ -109,6 +111,7 @@ type Agent struct {
 	closed                    bool
 	workingDir                string
 	sessionConfig             []SessionConfigValue
+	strictSessionConfig       bool
 	reasoningEffort           string
 	outputKey                 string
 	instruction               string
@@ -216,6 +219,7 @@ func New(ctx context.Context, cfg Config) (*Agent, error) {
 		workingDir:                cfg.WorkingDir,
 		ownerKey:                  cfg.Name,
 		attachmentGeneration:      attachmentGeneration,
+		strictSessionConfig:       cfg.StrictSessionConfig,
 		sessionConfig:             normalizeSessionConfigValues(cfg.SessionConfig),
 		reasoningEffort:           strings.TrimSpace(cfg.ReasoningEffort),
 		outputKey:                 strings.TrimSpace(cfg.OutputKey),
